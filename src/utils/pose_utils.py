@@ -104,3 +104,14 @@ def check_sequence_dir(video_dir):
         if not os.path.exists(os.path.join(video_dir, name)):
             raise FileNotFoundError(f"缺少 {os.path.join(video_dir, name)}")
     return n_rgb
+
+
+def mask_to_bbox(mask):
+    """二值/标签 mask（非零为前景）→ [x, y, w, h]（cv2.boundingRect 口径，不腐蚀）；全零返回 list(LOST_BBOX)。返回 python int。"""
+    m = (np.asarray(mask) > 0).astype(np.uint8)
+    if not m.any():
+        return list(LOST_BBOX)
+    x, y, w, h = cv2.boundingRect(m)
+    if w <= 0 or h <= 0:
+        return list(LOST_BBOX)
+    return [int(x), int(y), int(w), int(h)]

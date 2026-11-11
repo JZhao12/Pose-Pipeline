@@ -1,6 +1,7 @@
 # ---------- 本地数据与结果（体积大、含私人录制画面，不入库） ----------
 /offline/
 /results/
+/datasets/
 /tmp/
 /outputs/
 /.hydra/

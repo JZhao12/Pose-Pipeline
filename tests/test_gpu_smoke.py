@@ -2,6 +2,7 @@
 
 默认跳过；设置 PP_GPU_TESTS=1 才运行。
 """
+import json
 import os
 import sys
 import shutil
@@ -44,10 +45,10 @@ def sandbox(tmp_path):
     return tmp_path
 
 
-def _run(sandbox, cmd):
+def _run(sandbox, cmd, cwd=None):
     proc = subprocess.run(
         [sys.executable] + cmd,
-        cwd=str(sandbox),
+        cwd=str(cwd if cwd is not None else sandbox),
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         capture_output=True,
         text=True,
@@ -91,3 +92,39 @@ def test_multi_object_runs(sandbox):
     for tc in TESTCASES:
         _check_outputs(sandbox / "results" / tc)
     assert _count(sandbox / "results" / "teabox_D435" / "pose_visualization", ".png") == NUM_FRAMES
+
+
+BOP_ROOT = os.path.join(ROOT, "datasets", "ycbv")
+BOP_SCENE = "000048"
+BOP_FRAMES = 4
+
+
+@pytest.mark.parametrize("mask_source", ["cutie", "gt"])
+def test_bop_multi_runs(tmp_path, mask_source):
+    """BOP/YCB-V 场景 000048 的前 4 个关键帧，追踪 obj 1 与 6；结果写到 tmp，不碰仓库 results/。"""
+    if not os.path.isdir(os.path.join(BOP_ROOT, "test", BOP_SCENE)):
+        pytest.skip(f"缺少数据集 {BOP_ROOT}/test/{BOP_SCENE}")
+    res = tmp_path / "res"
+    _run(tmp_path, [
+        "src/run_bop_multi.py", "--dataset_root", BOP_ROOT, "--scene", BOP_SCENE,
+        "--results_dir", str(res), "--obj_ids", "1,6", "--max_frames", str(BOP_FRAMES),
+        "--mask_source", mask_source, "--no_vis",
+        "--est_refine_iter", "3", "--track_refine_iter", "2",
+    ], cwd=ROOT)
+    for name in ("obj_000001", "obj_000006"):
+        poses = np.load(res / name / "pose.npy")
+        assert poses.shape == (BOP_FRAMES, 4, 4)
+        assert not np.isnan(poses).any()
+        bboxes = np.loadtxt(res / name / "bbox_2d.txt", dtype=np.int64).reshape(-1, 4)
+        assert bboxes.shape[0] == BOP_FRAMES
+        assert _count(res / name / "ob_in_cam", ".txt") == BOP_FRAMES
+    assert _count(res / "pose_visualization", ".png") == BOP_FRAMES
+    assert len((res / "frame_ids.txt").read_text().split()) == BOP_FRAMES
+    assert len((res / "bop_results.csv").read_text().strip().splitlines()) == 1 + 2 * BOP_FRAMES
+    ev = json.loads((res / "eval.json").read_text())
+    assert ev["mask_source"] == mask_source and len(ev["frame_ids"]) == BOP_FRAMES
+    for name in ("obj_000001", "obj_000006"):
+        obj = ev["objects"][name]
+        assert obj["n_valid"] == BOP_FRAMES
+        for key in ("t_err_mm_mean", "t_err_mm_median", "rot_err_deg_mean", "rot_err_deg_median", "add_s_mean_mm", "acc_add_s_0.1d"):
+            assert obj["summary"][key] is not None and np.isfinite(obj["summary"][key]), key

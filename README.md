@@ -75,6 +75,7 @@ Two hand-held objects recorded with an Intel RealSense D435 at 640×480. For eac
 | `cnosv2/sam2_repo/`, `cnosv2/dinov3_repo/` | Unmodified upstream SAM 2 and DINOv3 at pinned commits | **no**, clone them (see below) |
 | `*/weights/`, `*/checkpoints/` | Model weights | **no**, download (see below) |
 | `offline/`, `results/` | Your recorded sequences and tracking outputs | **no** |
+| `datasets/` | BOP-format datasets (e.g. `datasets/ycbv/`) for `run_bop_multi.py` | **no**, download from the BOP website |
 
 ## Installation
 
@@ -211,6 +212,23 @@ Several objects in the **same** sequence can be tracked jointly. Give each objec
 ```bash
 python src/run_offline_multi.py --testcases "<name_a>,<name_b>" [--no_vis]
 ```
+
+### 5. BOP / YCB-Video scenes (multi-object)
+
+`run_bop_multi.py` runs the same tracker on a scene in [BOP format](https://github.com/thodan/bop_toolkit/blob/master/docs/bop_datasets_format.md), e.g. the YCB-Video test split from the [BOP website](https://bop.felk.cvut.cz/datasets/). Place it under `datasets/`:
+
+```
+datasets/ycbv/
+├── models/        obj_000001.ply + obj_000001.png, ..., models_info.json   (mm, textured)
+├── models_eval/   decimated meshes used for ADD / ADD-S                    (optional)
+└── test/<scene>/  rgb/, depth/, mask_visib/, scene_camera.json, scene_gt.json
+```
+
+```bash
+python src/run_bop_multi.py --scene 000048 [--obj_ids 1,6] [--max_frames 20] [--mask_source gt] [--no_vis]
+```
+
+Every object instance listed in `scene_gt.json` for the first frame is tracked (or only `--obj_ids`). Frame 0 uses the ground-truth `mask_visib/` masks to register each object with FoundationPose and to initialise Cutie; later frames use Cutie's masks (`--mask_source cutie`, default) or the ground-truth masks (`--mask_source gt`, no Cutie). Meshes and depth are converted from millimetres to metres on load, and `models_info.json` symmetries are passed to FoundationPose and used in the evaluation. BOP test scenes are sparse keyframes (frame ids jump); the Kalman filter treats each pair of consecutive keyframes as one step.
 </details>
 
 ## Outputs
@@ -226,6 +244,16 @@ python src/run_offline_multi.py --testcases "<name_a>,<name_b>" [--no_vis]
 
 In multi-object mode the combined `pose_visualization/` is written only to the first object's folder.
 
+`run_bop_multi.py` writes to `results/<dataset>_<scene>/` (e.g. `results/ycbv_000048/`):
+
+| File | Content |
+|---|---|
+| `obj_<id>/ob_in_cam/<im_id>.txt`, `obj_<id>/pose.npy`, `obj_<id>/bbox_2d.txt` | per-object outputs as above (a second instance of the same object gets an `_<inst>` suffix) |
+| `pose_visualization/<im_id>.png` | all objects drawn on one frame, one colour and label per object |
+| `frame_ids.txt` | the BOP `im_id` of each row of `pose.npy` |
+| `bop_results.csv` | all poses in the BOP results format (`scene_id,im_id,obj_id,score,R,t,time`, t in mm) |
+| `eval.json` | per-frame and summary errors against `scene_gt.json`: translation (mm), rotation (deg), ADD and ADD-S (mm), accuracy at 0.1 × diameter. Translation/rotation errors are symmetry-aware (minimum over the `models_info.json` symmetries); ADD-S is used in the summary for symmetric objects |
+
 ## How it works
 
 - **Frame 0**: FoundationPose registers the pose from the RGB-D frame and the mask; Cutie is initialised with the same mask; the Kalman filter is initialised from the registered pose.
@@ -239,14 +267,14 @@ In multi-object mode the combined `pose_visualization/` is written only to the f
 python -m pytest -q -p no:cacheprovider tests/                         # CPU, ~2 s
 PP_GPU_TESTS=1 python -m pytest -q -p no:cacheprovider tests/test_gpu_smoke.py   # runs 6 frames end to end, needs weights + data
 ```
-The GPU smoke test expects `offline/teabox_D435` and `offline/medbox_D435` to exist; it builds a temporary sandbox and never writes to `results/`.
+The GPU smoke test expects `offline/teabox_D435` and `offline/medbox_D435` to exist; it builds a temporary sandbox and never writes to `results/`. If `datasets/ycbv/test/000048` is present it also runs `run_bop_multi.py` on the first 4 keyframes of that scene (Cutie and ground-truth masks); otherwise those two cases are skipped.
 
 ## Known limitations
 
 - No re-detection: once a frame is marked `NaN` the filter keeps retrying from its last good state but does not re-register. Objects that leave the view and come back are not recovered automatically.
-- Near rotationally symmetric objects jitter about their symmetry axis. The proper fix is to pass `symmetry_tfs` to FoundationPose; it is not wired through yet.
+- Near rotationally symmetric objects jitter about their symmetry axis. `run_bop_multi.py` passes the `models_info.json` symmetries to FoundationPose as `symmetry_tfs`; for `offline/` sequences there is no symmetry description, so nothing is passed.
 - FoundationPose's first-frame registration is not bit-wise deterministic across runs; on symmetric objects this can change per-frame rotation statistics by a few frames. Compare runs with a tolerance.
-- Multi-object mode shares one RGB-D stream (the first test case) and has only been exercised on synthetic combinations.
+- Multi-object mode shares one RGB-D stream (the first test case for `run_offline_multi.py`, the scene for `run_bop_multi.py`). It has been exercised on recorded two-object combinations and on YCB-Video test scenes; on the sparse BOP keyframes a large jump between consecutive frames can exceed what the refiner recovers, and there is no re-detection after such a jump.
 
 ## License
 
