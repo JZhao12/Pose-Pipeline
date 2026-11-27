@@ -32,7 +32,7 @@ Given a metric CAD model of a rigid object and an RGB-D sequence, **Pose-Pipelin
 ## Architecture
 
 <p align="center">
-  <img src="docs/images/pipeline_architecture.svg" alt="Pose-Pipeline Architecture Diagram" width="100%">
+  <img src="docs/images/pipeline_overview.png" alt="Pose-Pipeline Method Overview" width="100%">
 </p>
 
 - **Optional Offline Pre-processing (`cnosv2/`)**: Decoupled from `src/`. Renders CAD templates with `pyrender`, generates proposals with SAM 2.1, matches with DINOv3 ViT-L/16 features (Top-5 cosine similarity), and writes `masks/000000.png`. Any external 0/255 frame-0 mask can be used instead.
