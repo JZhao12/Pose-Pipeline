@@ -1,0 +1,214 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1380" height="850" viewBox="0 0 1380 850" role="img" aria-label="Pose-Pipeline Architecture Diagram">
+<defs>
+  <filter id="shadow" x="-4%" y="-4%" width="108%" height="110%">
+    <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+  </filter>
+  <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569"/>
+  </marker>
+  <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+  </marker>
+  <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4F46E5"/>
+  </marker>
+  <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0D9488"/>
+  </marker>
+  <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#DC2626"/>
+  </marker>
+  <marker id="arrow-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F172A"/>
+  </marker>
+</defs>
+<rect x="2" y="2" width="1376" height="846" rx="18" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="2"/>
+<text x="30" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#0F172A" text-anchor="start">Pose-Pipeline Architecture</text>
+<text x="30" y="60" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#475569" text-anchor="start">Zero-Shot CAD-Based 6-DoF Pose Estimation &amp; Tracking  |  Decoupled Offline CNOS + Cutie + Error-State KF + FoundationPose</text>
+<rect x="862" y="24" width="126" height="26" rx="13.0" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/>
+<text x="925.0" y="40.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#92400E" text-anchor="middle">Offline (Optional)</text>
+<rect x="998" y="24" width="108" height="26" rx="13.0" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.2"/>
+<text x="1052.0" y="40.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#3730A3" text-anchor="middle">Frame 0 Init</text>
+<rect x="1116" y="24" width="118" height="26" rx="13.0" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.2"/>
+<text x="1175.0" y="40.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#115E59" text-anchor="middle">Tracking Loop</text>
+<rect x="1244" y="24" width="110" height="26" rx="13.0" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.2"/>
+<text x="1299.0" y="40.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#991B1B" text-anchor="middle">Recovery</text>
+<line x1="28" y1="70" x2="1352" y2="70" stroke="#E2E8F0" stroke-width="1.5"/>
+<rect x="28" y="104" width="290" height="290" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" filter="url(#shadow)"/>
+<path d="M 28,116 Q 28,104 40,104 L 306,104 Q 318,104 318,116 L 318,138 L 28,138 Z" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="44" y="126" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0F172A" text-anchor="start">1. INPUTS</text>
+<rect x="44" y="148" width="258" height="84" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="56" y="169" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0F172A" text-anchor="start">RGB-D Sequence / Stream</text>
+<text x="56" y="188" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#334155" text-anchor="start">rgb/*.png, depth/*.png</text>
+<text x="56" y="205" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#334155" text-anchor="start">cam_K.txt, depth_scale.txt</text>
+<text x="56" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">Offline dir or RealSense D435/L515</text>
+<rect x="44" y="242" width="258" height="66" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="56" y="263" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0F172A" text-anchor="start">Object CAD Mesh</text>
+<text x="56" y="282" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#334155" text-anchor="start">mesh/mesh.obj (metric, meters)</text>
+<text x="56" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#64748B" text-anchor="start">or BOP obj_&lt;id&gt;.ply (mm -&gt; m)</text>
+<rect x="44" y="318" width="258" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="56" y="339" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="start">Optional BOP GT &amp; Symmetries</text>
+<text x="56" y="357" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#334155" text-anchor="start">scene_gt.json, mask_visib/</text>
+<text x="56" y="373" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">models_info.json (symmetry_tfs)</text>
+<rect x="28" y="426" width="290" height="392" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8" stroke-dasharray="7,5" filter="url(#shadow)"/>
+<path d="M 28,438 Q 28,426 40,426 L 306,426 Q 318,426 318,438 L 318,468 L 28,468 Z" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5"/>
+<text x="44" y="445" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#92400E" text-anchor="start">OPTIONAL OFFLINE PRE-PROCESSING</text>
+<text x="44" y="461" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#B45309" text-anchor="start">cnosv2/ (decoupled; zero src/ imports)</text>
+<rect x="44" y="482" width="258" height="60" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
+<text x="56" y="502" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#78350F" text-anchor="start">A. pyrender CAD Templates</text>
+<text x="56" y="520" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#92400E" text-anchor="start">obj_poses_level0.npy (EGL render)</text>
+<text x="56" y="535" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#B45309" text-anchor="start">Radius 0.4 m; auto mm-&gt;m if diam&gt;10.0</text>
+<path d="M 173 542 L 173 562" fill="none" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
+<rect x="44" y="564" width="258" height="60" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
+<text x="56" y="584" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#78350F" text-anchor="start">B. SAM 2.1 Mask Proposals</text>
+<text x="56" y="602" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#92400E" text-anchor="start">width=640px, sam2.1_hiera_l</text>
+<text x="56" y="617" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#B45309" text-anchor="start">inference_pipeline.sh: stability=0.8</text>
+<path d="M 173 624 L 173 644" fill="none" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
+<rect x="44" y="646" width="258" height="62" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
+<text x="56" y="666" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#78350F" text-anchor="start">C. DINOv3 Template Matching</text>
+<text x="56" y="684" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#92400E" text-anchor="start">dinov3_vitl16 CLS, Top-5 cos sim</text>
+<text x="56" y="699" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#B45309" text-anchor="start">CropResizePad(224), conf &gt; 0.5</text>
+<path d="M 173 708 L 173 728" fill="none" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
+<rect x="44" y="730" width="258" height="72" rx="8" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5"/>
+<text x="56" y="751" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#78350F" text-anchor="start">Frame-0 Mask Output</text>
+<text x="56" y="770" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#92400E" text-anchor="start">offline/&lt;name&gt;/masks/000000.png</text>
+<text x="56" y="789" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#B45309" text-anchor="start">(or any external 0/255 mask / BOP GT)</text>
+<rect x="368" y="104" width="290" height="480" rx="12" fill="#FFFFFF" stroke="#6366F1" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 368,116 Q 368,104 380,104 L 646,104 Q 658,104 658,116 L 658,142 L 368,142 Z" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.5"/>
+<text x="384" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#312E81" text-anchor="start">2. FRAME 0 INITIALIZATION (src/)</text>
+<rect x="384" y="156" width="258" height="156" rx="8" fill="#F5F3FF" stroke="#818CF8" stroke-width="1.2"/>
+<text x="396" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" fill="#312E81" text-anchor="start">FoundationPose.register()</text>
+<text x="396" y="199" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#3730A3" text-anchor="start">252 views (42 ico x 6 roll; min=40)</text>
+<text x="396" y="217" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#4338CA" text-anchor="start">Depth erode(r=2) + bilateral(r=2)</text>
+<text x="396" y="235" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#4338CA" text-anchor="start">est_refine_iter=10 -&gt; ScorePredictor</text>
+<text x="396" y="255" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#4F46E5" text-anchor="start">Valid: finite &amp; 0.05 &lt; tz &lt; 10.0 m</text>
+<text x="396" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E1B4B" text-anchor="start">pose_last stored in Centered Frame</text>
+<text x="396" y="296" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">(returns pose in Original Mesh Frame)</text>
+<rect x="384" y="326" width="258" height="112" rx="8" fill="#F5F3FF" stroke="#818CF8" stroke-width="1.2"/>
+<text x="396" y="348" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" fill="#312E81" text-anchor="start">Cutie.initialize()</text>
+<text x="396" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#3730A3" text-anchor="start">Frame 0 RGB + foreground mask</text>
+<text x="396" y="387" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#4338CA" text-anchor="start">Multi: merged label map (1..K)</text>
+<text x="396" y="405" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#4F46E5" text-anchor="start">max_internal_size=-1, seg_thresh=0.1</text>
+<text x="396" y="423" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">(BOP --mask_source gt skips Cutie)</text>
+<rect x="384" y="452" width="258" height="116" rx="8" fill="#F5F3FF" stroke="#818CF8" stroke-width="1.2"/>
+<text x="396" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" fill="#312E81" text-anchor="start">KalmanFilter6D Init</text>
+<text x="396" y="495" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#3730A3" text-anchor="start">12D state: [t, log(R), v_t, w]</text>
+<text x="396" y="513" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#4338CA" text-anchor="start">Seeded from est.pose_last (centered)</text>
+<text x="396" y="531" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#4338CA" text-anchor="start">Zero initial velocity: v_t=0, w=0</text>
+<text x="396" y="549" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">SO(3) left-perturbation error cov</text>
+<rect x="368" y="604" width="290" height="214" rx="12" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.5" filter="url(#shadow)"/>
+<path d="M 368,616 Q 368,604 380,604 L 646,604 Q 658,604 658,616 L 658,638 L 368,638 Z" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.5"/>
+<text x="384" y="626" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="start">COORDINATE FRAME CONTRACT</text>
+<text x="384" y="656" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E293B" text-anchor="start">Centered Mesh Frame:</text>
+<text x="384" y="674" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">v_centered = v - (min_xyz + max_xyz)/2</text>
+<text x="384" y="692" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="start">Internal to FoundationPose.pose_last</text>
+<text x="384" y="709" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="start">and 12D KalmanFilter6D state</text>
+<line x1="384" y1="724" x2="642" y2="724" stroke="#CBD5E1" stroke-width="1"/>
+<text x="384" y="746" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E293B" text-anchor="start">Original Mesh Frame:</text>
+<text x="384" y="764" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">pose = pose_centered @ T_to_centered</text>
+<text x="384" y="783" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="start">Saved to ob_in_cam/, pose.npy, BOP CSV</text>
+<text x="384" y="801" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#475569" text-anchor="start">and rendered in pose_visualization/</text>
+<rect x="708" y="104" width="644" height="412" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 708,116 Q 708,104 720,104 L 1340,104 Q 1352,104 1352,116 L 1352,142 L 708,142 Z" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.5"/>
+<text x="724" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#134E4A" text-anchor="start">3. FRAMES 1..N PER-FRAME TRACKING LOOP (src/)</text>
+<text x="1336" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#0F766E" text-anchor="end">Iterates for every frame t &gt;= 1</text>
+<rect x="722" y="160" width="168" height="144" rx="9" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.4"/>
+<rect x="732" y="170" width="22" height="22" rx="11.0" fill="#0D9488" stroke="#0D9488" stroke-width="1.2"/>
+<text x="743.0" y="184.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+<text x="762" y="185" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#0F172A" text-anchor="start">KF.predict()</text>
+<text x="734" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#334155" text-anchor="start">dt = 1.0 per frame</text>
+<text x="734" y="231" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#0F766E" text-anchor="start">vel_alpha_t = 1.0</text>
+<text x="734" y="247" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">  (constant velocity t)</text>
+<text x="734" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#0F766E" text-anchor="start">vel_alpha_rot = 0.0</text>
+<text x="734" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">  (SO(3) random walk)</text>
+<path d="M 890 232 L 910 232" fill="none" stroke="#0D9488" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
+<rect x="912" y="160" width="190" height="144" rx="9" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.4"/>
+<rect x="922" y="170" width="22" height="22" rx="11.0" fill="#0D9488" stroke="#0D9488" stroke-width="1.2"/>
+<text x="933.0" y="184.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+<text x="952" y="185" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#0F172A" text-anchor="start">Cutie.track_mask()</text>
+<text x="924" y="212" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E293B" text-anchor="start">Single (run_offline):</text>
+<text x="924" y="229" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">  5x5 erode -&gt; tight bbox</text>
+<text x="924" y="249" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E293B" text-anchor="start">Multi / BOP:</text>
+<text x="924" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">  mask_to_bbox (no erode)</text>
+<text x="924" y="287" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">BOP gt: skip Cutie</text>
+<path d="M 1102 232 L 1122 232" fill="none" stroke="#0D9488" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
+<rect x="1124" y="160" width="214" height="144" rx="9" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.4"/>
+<rect x="1132" y="170" width="20" height="20" rx="10.0" fill="#0D9488" stroke="#0D9488" stroke-width="1.2"/>
+<text x="1142.0" y="183.675" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+<text x="1158" y="184" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#0F172A" text-anchor="start">KF.update_from_xy()</text>
+<text x="1136" y="212" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1E293B" text-anchor="start">If valid 2D bbox:</text>
+<text x="1136" y="231" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">Back-project box center</text>
+<text x="1136" y="248" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">(u, v) at predicted tz</text>
+<text x="1136" y="267" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.6" font-weight="400" fill="#0F766E" text-anchor="start">xy_std = 0.02 * max(|tz|,1e-2)</text>
+<text x="1136" y="287" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#64748B" text-anchor="start">Skip if LOST_BBOX (-1,-1,0,0)</text>
+<path d="M 1242 304 L 1242 346" fill="none" stroke="#0D9488" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
+<rect x="1048" y="348" width="290" height="146" rx="9" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.4"/>
+<rect x="1058" y="358" width="22" height="22" rx="11.0" fill="#0D9488" stroke="#0D9488" stroke-width="1.2"/>
+<text x="1069.0" y="372.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+<text x="1088" y="373" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#0F172A" text-anchor="start">FoundationPose.track_one()</text>
+<text x="1060" y="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="start">Seeded by KF mean (centered mesh)</text>
+<text x="1060" y="419" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#334155" text-anchor="start">Depth erode(r=2) + bilateral(r=2)</text>
+<text x="1060" y="438" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="start">PoseRefinePredictor (track_iter=3)</text>
+<text x="1060" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" fill="#0F766E" text-anchor="start">Check finite &amp; 0.05 &lt; tz &lt; 10.0 m</text>
+<text x="1060" y="478" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">Saved pose comes from this refiner</text>
+<path d="M 1048 421 L 1016 421" fill="none" stroke="#0D9488" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
+<rect x="722" y="348" width="292" height="146" rx="9" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.4"/>
+<rect x="732" y="358" width="22" height="22" rx="11.0" fill="#0D9488" stroke="#0D9488" stroke-width="1.2"/>
+<text x="743.0" y="372.85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">5</text>
+<text x="762" y="373" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#0F172A" text-anchor="start">KF.update() &amp; Mesh Frame</text>
+<text x="734" y="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="start">Valid: cache pose_last_valid, fail=0</text>
+<text x="734" y="419" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#334155" text-anchor="start">Full 6D Joseph-form SO(3) update</text>
+<text x="734" y="438" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#0F766E" text-anchor="start">kf_scale = 0.05 (~3 mm / 0.5 deg)</text>
+<text x="734" y="458" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#0F172A" text-anchor="start">Transform centered -&gt; Original Frame</text>
+<text x="734" y="478" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#475569" text-anchor="start">pose = pose_centered @ T_to_centered</text>
+<path d="M 813 348 L 813 306" fill="none" stroke="#0D9488" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
+<text x="822" y="331" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#0F766E" text-anchor="start">Next frame t+1</text>
+<rect x="708" y="550" width="288" height="268" rx="12" fill="#FFFFFF" stroke="#334155" stroke-width="1.6" filter="url(#shadow)"/>
+<path d="M 708,562 Q 708,550 720,550 L 984,550 Q 996,550 996,562 L 996,586 L 708,586 Z" fill="#0F172A" stroke="#0F172A" stroke-width="1.5"/>
+<text x="724" y="573" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF" text-anchor="start">4. PER-FRAME OUTPUTS</text>
+<text x="724" y="608" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="start">ob_in_cam/&lt;frame&gt;.txt</text>
+<text x="724" y="625" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#475569" text-anchor="start">4x4 pose (meters, original mesh frame)</text>
+<text x="724" y="650" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="start">pose.npy  &amp;  bbox_2d.txt</text>
+<text x="724" y="667" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#475569" text-anchor="start">(N,4,4) with NaN on loss; -1 -1 0 0 bbox</text>
+<text x="724" y="692" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="start">Visualizations &amp; Video</text>
+<text x="724" y="709" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">mask_ / bbox_ / pose_visualization/</text>
+<text x="724" y="726" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">Multi: pose_vis only in 1st testcase</text>
+<text x="724" y="742" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="start">run_offline_video.py -&gt; pose_vis.mp4</text>
+<line x1="724" y1="756" x2="980" y2="756" stroke="#E2E8F0" stroke-width="1"/>
+<text x="724" y="777" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="start">BOP Mode (run_bop_multi.py):</text>
+<text x="724" y="795" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#334155" text-anchor="start">eval.json (ADD/ADD-S) &amp; bop_results.csv</text>
+<rect x="1042" y="550" width="310" height="268" rx="12" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 1042,562 Q 1042,550 1054,550 L 1340,550 Q 1352,550 1352,562 L 1352,586 L 1042,586 Z" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.5"/>
+<text x="1056" y="573" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#991B1B" text-anchor="start">FAILURE / OCCLUSION RECOVERY</text>
+<text x="1056" y="608" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D" text-anchor="start">On implausible pose or RuntimeError:</text>
+<text x="1056" y="632" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#991B1B" text-anchor="start">1. Restore est.pose_last = pose_last_valid</text>
+<text x="1056" y="654" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600" fill="#991B1B" text-anchor="start">2. Zero 6D velocity: kf_mean[6:12] = 0.0</text>
+<text x="1056" y="676" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="400" fill="#991B1B" text-anchor="start">3. kf.predict() inflate &amp; clamp max_var</text>
+<text x="1066" y="695" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="400" fill="#B91C1C" text-anchor="start">var caps: [0.25 t, 1.0 rot, 0.05 v, 0.25 w]</text>
+<text x="1056" y="719" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#991B1B" text-anchor="start">4. Warn after 30 lost frames</text>
+<text x="1066" y="737" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="400" fill="#B91C1C" text-anchor="start">(LOST_WARN_FRAMES = 30)</text>
+<text x="1056" y="761" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#7F1D1D" text-anchor="start">5. Emit NaN for frame t (skip txt)</text>
+<line x1="1056" y1="776" x2="1338" y2="776" stroke="#FECACA" stroke-width="1"/>
+<text x="1056" y="797" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#991B1B" text-anchor="start">No re-detection: retries from recovered KF</text>
+<path d="M 110 394 L 110 424" fill="none" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,4" marker-end="url(#arrow-amber)"/>
+<text x="118" y="413" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#B45309" text-anchor="start">RGB-D f0 + CAD</text>
+<path d="M 302 766 L 343 766 L 343 375 L 382 375" fill="none" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,4" marker-end="url(#arrow-amber)"/>
+<rect x="320" y="566" width="46" height="18" rx="9.0" fill="#FFFBEB" stroke="#D97706" stroke-width="1.2"/>
+<text x="343.0" y="578.325" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#B45309" text-anchor="middle">f0 mask</text>
+<path d="M 318 220 L 366 220" fill="none" stroke="#4F46E5" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-indigo)"/>
+<text x="342" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#4F46E5" text-anchor="middle">f0</text>
+<path d="M 173 104 L 173 91 L 813 91 L 813 102" fill="none" stroke="#475569" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-slate)"/>
+<text x="510" y="85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#475569" text-anchor="middle">RGB-D frames 1..N</text>
+<path d="M 658 205 L 706 205" fill="none" stroke="#4F46E5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-indigo)"/>
+<text x="682" y="195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#4F46E5" text-anchor="middle">Init</text>
+<path d="M 642 508 L 683 508 L 683 272 L 720 272" fill="none" stroke="#4F46E5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-indigo)"/>
+<path d="M 860 494 L 860 548" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-dark)"/>
+<text x="868" y="532" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#0F172A" text-anchor="start">Valid pose</text>
+<path d="M 1192 494 L 1192 548" fill="none" stroke="#DC2626" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,4" marker-end="url(#arrow-red)"/>
+<text x="1200" y="532" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#DC2626" text-anchor="start">Implausible / Error</text>
+<path d="M 1042 746 L 998 746" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-red)"/>
+<rect x="1002" y="718" width="34" height="18" rx="9.0" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.2"/>
+<text x="1019.0" y="730.325" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#991B1B" text-anchor="middle">NaN</text>
+<path d="M 1352 656 L 1366 656 L 1366 91 L 980 91 L 980 102" fill="none" stroke="#DC2626" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,4" marker-end="url(#arrow-red)"/>
+<text x="1180" y="85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#DC2626" text-anchor="middle">Retry next frame (from recovered KF)</text>
+</svg>
