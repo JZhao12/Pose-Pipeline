@@ -38,7 +38,7 @@ flowchart LR
 - **Tracking** (every following frame): Cutie propagates the mask through the video; its box centre corrects the position predicted by an error-state Kalman filter; the filter state seeds FoundationPose's refiner, and the refined pose updates the filter.
 - **Outputs**: a 4×4 object-to-camera pose per frame, the 2D box, and overlay images of mask, box and pose.
 
-Tested on Ubuntu, Python 3.10, PyTorch 2.8.0 + CUDA 12.8, RTX 5070 (sm_120). One sequence of ~450 frames at 640×480 takes about 60–80 s end to end.
+Tested on Ubuntu, Python 3.10, PyTorch 2.8.0 + CUDA 12.8, GCC 12.4, RTX 5070 (sm_120) and RTX 3090 (sm_86). One sequence of ~450 frames at 640×480 takes about 60–80 s end to end.
 
 ## Visualisation results
 
@@ -81,7 +81,7 @@ Two hand-held objects recorded with an Intel RealSense D435 at 640×480. For eac
 
 <details><summary>Click to expand</summary>
 
-Prerequisites: Linux, an NVIDIA GPU whose driver supports CUDA 12.8, the CUDA toolkit with `nvcc` (the FoundationPose extensions and nvdiffrast are compiled from source), `cmake`, a C++17 compiler, and conda or mamba.
+Prerequisites: Linux, an NVIDIA GPU whose driver supports CUDA 12.8, the CUDA 12.8 toolkit with `nvcc` (the SAM 2, FoundationPose, and nvdiffrast extensions are compiled from source), `cmake`, a C++17 compiler compatible with CUDA 12.8 (tested with GCC 12.4), and conda or mamba.
 
 ### 1. Clone and fetch the pinned upstream repos
 
@@ -100,6 +100,12 @@ git -C cnosv2/dinov3_repo checkout 54694f7627fd815f62a5dcc82944ffa6153bbb76
 ```bash
 mamba create -n pipeline python=3.10 pip -y
 mamba activate pipeline
+
+# If multiple CUDA toolkits are installed (e.g. /usr/local/cuda points to CUDA 13.x),
+# pin CUDA 12.8 before compiling any extensions below:
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH="$CUDA_HOME/bin:$PATH"
+export LD_LIBRARY_PATH="$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
 ```
 
 ### 3. Segmentation stack (CNOS + SAM 2 + DINOv3)
@@ -109,7 +115,8 @@ cd cnosv2
 pip install -r requirements.txt            # pins torch==2.8.0 / torchvision==0.23.0 (cu128)
 pip install git+https://github.com/facebookresearch/hand_tracking_toolkit.git
 pip install git+https://github.com/facebookresearch/segment-anything.git
-pip install -e "./sam2_repo[notebooks]"
+# --no-build-isolation reuses the installed torch (cu128) and builds sam2/_C.so against CUDA 12.8
+pip install --no-build-isolation -e "./sam2_repo[notebooks]"
 pip install -r dinov3_repo/requirements.txt
 cd ..
 ```
@@ -117,9 +124,9 @@ cd ..
 ### 4. FoundationPose
 
 ```bash
-mamba install conda-forge::eigen=3.4.0 conda-forge::pybind11 conda-forge::boost-cpp
-export CMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH:$CONDA_PREFIX/"
-export LD_LIBRARY_PATH=$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
+mamba install conda-forge::eigen=3.4.0 conda-forge::pybind11 conda-forge::boost-cpp -y
+export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:+$CMAKE_PREFIX_PATH:}$CONDA_PREFIX"
+export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
 
 cd FoundationPose
 pip install "setuptools<70"
@@ -130,7 +137,8 @@ pip install https://github.com/MiroPsota/torch_packages_builder/releases/downloa
 
 # Build the C++/CUDA extensions. TORCH_CUDA_ARCH_LIST is auto-detected from the installed GPU
 # when unset; set it explicitly to cross-compile, e.g. 8.9 for RTX 40 series, 8.6 for RTX 30 series.
-CMAKE_PREFIX_PATH=$CONDA_PREFIX/lib/python3.10/site-packages/pybind11/share/cmake/pybind11 \
+# Keep $CONDA_PREFIX in CMAKE_PREFIX_PATH alongside pip's pybind11 so CMake finds conda Boost/Eigen3.
+CMAKE_PREFIX_PATH="$CONDA_PREFIX/lib/python3.10/site-packages/pybind11/share/cmake/pybind11:$CONDA_PREFIX" \
 bash build_all_conda.sh
 cd ..
 ```
@@ -138,9 +146,16 @@ cd ..
 ### 5. Cutie, camera driver, tests
 
 ```bash
-pip install -e Cutie
+# Install Cutie while reconciling cross-subproject dependency conflicts:
+# - gradio<6 + huggingface-hub<1.0 keeps transformers==4.56.1 and pytorch-lightning importable
+# - wandb>=0.19 matches protobuf>=6 pulled by onnx/tensorboard (and avoids breaking timm)
+# - warp-lang>=1.7,<2 provides warp.fem.linalg required by kaolin==0.18.0
+# - ml-dtypes==0.5.4 keeps numpy==1.26.4 satisfied alongside onnx
+pip install -e Cutie "numpy==1.26.4" "huggingface-hub>=0.34.0,<1.0" "gradio<6" \
+    "wandb>=0.19" "warp-lang>=1.7,<2" "ml-dtypes==0.5.4"
 pip install pyrealsense2==2.53.1.4623     # only needed for src/run_realsense.py
 pip install pytest                         # only needed for tests/
+pip install socksio                        # optional: only needed behind a SOCKS5 proxy for gradio/httpx
 ```
 </details>
 
