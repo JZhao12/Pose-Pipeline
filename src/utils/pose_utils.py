@@ -16,6 +16,29 @@ from scipy.spatial.transform import Rotation
 LOST_BBOX = [-1, -1, 0, 0]
 
 
+def configure_determinism(seed: int = 0) -> int:
+    """配置跨运行确定性（环境变量、Python/NumPy/PyTorch RNG 种子与确定性算子）。
+
+    建议在任何 CUDA/cuBLAS 初始化前尽早调用；返回规范化后的整数 seed。
+    """
+    seed = int(seed)
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    os.environ.setdefault("PYTHONHASHSEED", str(seed))
+
+    import random
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    if hasattr(torch, "use_deterministic_algorithms"):
+        torch.use_deterministic_algorithms(True, warn_only=False)
+    return seed
+
+
 def to_numpy_mat(pose):
     """torch (1,4,4)/(4,4) 或 numpy → (4,4) float64。"""
     try:

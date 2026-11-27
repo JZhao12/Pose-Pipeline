@@ -12,6 +12,7 @@ import argparse
 import json
 import logging
 import os
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
 
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -26,7 +27,7 @@ import imageio.v2 as imageio
 import numpy as np
 import torch
 
-from utils.pose_utils import LOST_BBOX, mask_to_bbox, read_depth_m, validate_tracking_params
+from utils.pose_utils import LOST_BBOX, mask_to_bbox, read_depth_m, validate_tracking_params, configure_determinism
 from utils.bop_utils import (
     BopScene, build_label_mask, load_models_info, load_bop_mesh, symmetry_tfs_from_info,
     is_symmetric, pose_errors, add_error, adds_error, sample_model_points, write_bop_csv,
@@ -76,6 +77,7 @@ def pose_track(
         kf_scale: float = 0.05,
         show_vis: bool = True,
         split: str = "test",
+        seed: int = 0,
 ):
     validate_tracking_params(est_refine_iter, track_refine_iter, kf_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
@@ -83,6 +85,7 @@ def pose_track(
         show_vis = False
     if mask_source not in ("cutie", "gt"):
         raise ValueError(f"mask_source 必须是 cutie 或 gt，收到 {mask_source}")
+    configure_determinism(seed)
 
     # 1. 场景、模型、评测点云
     scene = BopScene(os.path.join(dataset_root, split, scene_name))
@@ -337,7 +340,9 @@ if __name__ == "__main__":
     parser.add_argument("--track_refine_iter", type=int, default=3)
     parser.add_argument("--kf_scale", type=float, default=0.05)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
+    parser.add_argument("--seed", type=int, default=0, help="固定随机种子以保证首帧配准和跟踪可复现")
     args = parser.parse_args()
+    configure_determinism(args.seed)
 
     dataset_root = os.path.abspath(_resolve(args.dataset_root))
     results_dir = args.results_dir
@@ -358,4 +363,5 @@ if __name__ == "__main__":
         kf_scale=args.kf_scale,
         show_vis=not args.no_vis,
         split=args.split,
+        seed=args.seed,
     )

@@ -223,12 +223,16 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
 
 def set_seed(random_seed):
   import torch,random
+  random_seed = int(random_seed)
+  os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
   np.random.seed(random_seed)
   random.seed(random_seed)
   torch.manual_seed(random_seed)
   torch.cuda.manual_seed_all(random_seed)
   torch.backends.cudnn.deterministic = True
   torch.backends.cudnn.benchmark = False
+  if hasattr(torch, "use_deterministic_algorithms"):
+    torch.use_deterministic_algorithms(True)
 
 
 def add_err(pred,gt,model_pts,symetry_tfs=np.eye(4)[None]):
@@ -569,7 +573,7 @@ def random_direction():
 
 
 
-def compute_mesh_diameter(model_pts=None, mesh=None, n_sample=1000):
+def compute_mesh_diameter(model_pts=None, mesh=None, n_sample=1000, seed=0):
   if mesh is not None:
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     centered = verts - verts.mean(axis=0, keepdims=True)
@@ -578,14 +582,24 @@ def compute_mesh_diameter(model_pts=None, mesh=None, n_sample=1000):
     diameter = np.linalg.norm(pts.max(axis=0)-pts.min(axis=0))
     return float(diameter)
 
-  if n_sample is None:
-    pts = model_pts
+  if model_pts is None:
+    raise ValueError("compute_mesh_diameter requires either model_pts or mesh")
+  pts_arr = np.asarray(model_pts, dtype=np.float64)
+  if len(pts_arr) == 0:
+    raise ValueError("compute_mesh_diameter received empty model_pts")
+
+  if n_sample is None or n_sample >= len(pts_arr):
+    pts = pts_arr
   else:
-    ids = np.random.choice(len(model_pts), size=min(n_sample, len(model_pts)), replace=False)
-    pts = model_pts[ids]
+    n_sample_int = int(n_sample)
+    if n_sample_int <= 0:
+      raise ValueError(f"compute_mesh_diameter requires positive n_sample, got {n_sample}")
+    rng = np.random.default_rng(seed)
+    ids = rng.choice(len(pts_arr), size=n_sample_int, replace=False)
+    pts = pts_arr[ids]
   dists = np.linalg.norm(pts[None]-pts[:,None], axis=-1)
   diameter = dists.max()
-  return diameter
+  return float(diameter)
 
 
 def compute_crop_window_tf_batch(pts=None, H=None, W=None, poses=None, K=None, crop_ratio=1.2, out_size=None, rgb=None, uvs=None, method='min_box', mesh_diameter=None):

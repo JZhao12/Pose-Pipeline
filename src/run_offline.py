@@ -9,6 +9,7 @@ Created on Mon Mar 23 11:25:27 2026
 import argparse
 import logging
 import os
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
 
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -29,6 +30,7 @@ from multi_tracker import ObjectTrack
 from utils.pose_utils import (
     LOST_BBOX,
     read_depth_m, read_mask, check_sequence_dir, validate_tracking_params,
+    configure_determinism,
 )
 
 
@@ -39,12 +41,14 @@ def pose_track(
         track_refine_iter: int,
         kf_measurement_noise_scale: float,
         show_vis: bool = True,
+        seed: int = 0,
 ):
     validate_tracking_params(est_refine_iter, track_refine_iter, kf_measurement_noise_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         logging.warning("未检测到 DISPLAY，自动关闭 cv2 窗口（等价于 --no_vis）")
         show_vis = False
     check_sequence_dir(video_dir)
+    configure_determinism(seed)
     from FoundationPose.datareader import YcbineoatReader
     reader = YcbineoatReader(video_dir=video_dir, shorter_side=None, zfar=np.inf)
     cam_K = reader.K
@@ -141,8 +145,10 @@ if __name__ == "__main__":
     parser.add_argument("--track_refine_iter", type=int, default=3, help="tracking refine iterations")
     parser.add_argument("--kf_scale", type=float, default=0.05, help="kalman filter noise scale")
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
+    parser.add_argument("--seed", type=int, default=0, help="random seed for deterministic registration and tracking")
 
     args = parser.parse_args()
+    configure_determinism(args.seed)
 
     video_dir = os.path.join(src_path, "offline", args.testcase)
     results_dir = os.path.join(src_path, "results", args.testcase)
@@ -154,6 +160,7 @@ if __name__ == "__main__":
         track_refine_iter=args.track_refine_iter,
         kf_measurement_noise_scale=args.kf_scale,
         show_vis=not args.no_vis,
+        seed=args.seed,
     )
 
     torch.cuda.empty_cache()

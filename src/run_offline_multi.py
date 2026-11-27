@@ -9,6 +9,7 @@ import argparse
 import glob
 import logging
 import os
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
 
 # 路径配置
@@ -29,6 +30,7 @@ from VOT import Cutie
 from utils.pose_utils import (
     LOST_BBOX, mask_to_bbox,
     read_depth_m, read_mask, check_sequence_dir, validate_tracking_params,
+    configure_determinism,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr
 from multi_tracker import ObjectTrack
@@ -66,6 +68,7 @@ def pose_track(
         track_refine_iter: int,
         kf_scale: float,
         show_vis: bool = True,
+        seed: int = 0,
 ):
     validate_tracking_params(est_refine_iter, track_refine_iter, kf_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
@@ -75,6 +78,7 @@ def pose_track(
     # 0. 在加载任何 GPU 模型与创建输出目录前先完成全量输入校验
     offline_root = os.path.join(src_path, "offline")
     testcases, _, depth_scale, _ = _validate_testcases(testcases, offline_root)
+    configure_determinism(seed)
 
     from FoundationPose.datareader import YcbineoatReader
 
@@ -191,7 +195,9 @@ if __name__ == "__main__":
     parser.add_argument("--track_refine_iter", type=int, default=3)
     parser.add_argument("--kf_scale", type=float, default=0.05)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
+    parser.add_argument("--seed", type=int, default=0, help="random seed for deterministic registration and tracking")
     args = parser.parse_args()
+    configure_determinism(args.seed)
 
     tc_list = [name.strip() for name in args.testcases.split(',') if name.strip()]
-    pose_track(tc_list, args.est_refine_iter, args.track_refine_iter, args.kf_scale, show_vis=not args.no_vis)
+    pose_track(tc_list, args.est_refine_iter, args.track_refine_iter, args.kf_scale, show_vis=not args.no_vis, seed=args.seed)
