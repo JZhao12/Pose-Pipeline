@@ -39,3 +39,19 @@ def test_threshold_prob_returns_copy_and_boosts_background():
     assert torch.allclose(out[0], prob[0] + 0.1) and torch.equal(out[1], prob[1])
     assert torch.argmax(prob, dim=0).tolist() == [[1, 0]]
     assert torch.argmax(out, dim=0).tolist() == [[0, 0]]                       # 0.55 < 0.45+0.1 → 判为背景
+
+
+def test_small_mask_falls_back_when_eroded_away():
+    """小于 5x5 腐蚀核的小目标前景不应被误判为 LOST_BBOX。"""
+    mask = np.zeros((100, 100), dtype=np.uint8)
+    mask[40:43, 50:53] = 1
+    bbox = _parse(mask)
+    assert bbox == [50, 40, 3, 3]
+
+
+def test_validate_frame_rejects_bad_inputs():
+    Cutie._validate_frame(np.zeros((16, 16, 3), dtype=np.uint8))
+    with pytest.raises(ValueError):
+        Cutie._validate_frame(np.zeros((16, 16), dtype=np.uint8))
+    with pytest.raises(ValueError):
+        Cutie._validate_frame(np.zeros((16, 16, 3), dtype=np.float32))

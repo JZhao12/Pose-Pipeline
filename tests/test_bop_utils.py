@@ -195,8 +195,37 @@ def test_symmetry_tfs_from_info():
     assert np.allclose(tfs[:, :3, 3], 0)
 
     tfs = symmetry_tfs_from_info({"symmetries_continuous": [{"axis": [0, 1, 0], "offset": [1000, 0, 0]}]}, rot_step_deg=120)
-    assert tfs.shape == (4, 4, 4) and np.allclose(tfs[2][:3, 3], [1.0, 0, 0])
-    assert np.allclose(tfs[2][:3, :3], _rot([0, 1, 0], 120))
+    assert tfs.shape == (4, 4, 4)
+    # ang=0° 为单位阵；绕过点 offset=(1,0,0) 的 Y 轴旋转 R 时，平移应为 (I - R) @ offset
+    assert np.allclose(tfs[1], np.eye(4), atol=1e-9)
+    R120 = _rot([0, 1, 0], 120)
+    assert np.allclose(tfs[2][:3, :3], R120)
+    assert np.allclose(tfs[2][:3, 3], (np.eye(3) - R120) @ np.array([1.0, 0.0, 0.0]), atol=1e-9)
+    # 旋转轴上的点 offset 在所有连续对称变换下应为不动点
+    offset_m = np.array([1.0, 0.0, 0.0])
+    for tf in tfs[1:]:
+        assert np.allclose(tf[:3, :3] @ offset_m + tf[:3, 3], offset_m, atol=1e-9)
+
+
+def test_find_instance_disambiguates_same_obj_id_by_ref_t(tmp_path):
+    """同类多实例中某一实例消失或换序时，通过 ref_t + exclude_inst_idxs 仍能正确匹配。"""
+    scene_dir = tmp_path / "test" / "000008"
+    scene_dir.mkdir(parents=True)
+    (scene_dir / "scene_camera.json").write_text(json.dumps({"1": {"cam_K": K_LIST, "depth_scale": 0.1}}))
+    gt = {
+        "1": [
+            _gt_entry(5, np.eye(3), [100.0, 0.0, 500.0]),
+            _gt_entry(5, np.eye(3), [-200.0, 50.0, 700.0]),
+        ]
+    }
+    (scene_dir / "scene_gt.json").write_text(json.dumps(gt))
+    _write_png(str(scene_dir / "rgb" / "000001.png"), np.zeros((H, W, 3), dtype=np.uint8))
+
+    scene = BopScene(str(scene_dir))
+    m_near_second = scene.find_instance(1, 5, 0, ref_t=np.array([-0.19, 0.05, 0.70]))
+    assert m_near_second is not None and m_near_second.inst_idx == 1
+    m_other = scene.find_instance(1, 5, 1, ref_t=np.array([-0.19, 0.05, 0.70]), exclude_inst_idxs={1})
+    assert m_other is not None and m_other.inst_idx == 0
 
 
 # ---------- 误差 ----------

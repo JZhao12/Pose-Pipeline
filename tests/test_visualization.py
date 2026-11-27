@@ -67,3 +67,31 @@ def test_visualize_bbox_lost_still_saves_unchanged_image(tmp_path):
     assert saved.shape == image.shape
     # 输入是 RGB，保存为 PNG 后读回（BGR）再转 RGB，应与输入逐像素一致
     assert np.array_equal(cv2.cvtColor(saved, cv2.COLOR_BGR2RGB), image)
+
+
+def test_visualize_bbox_valid_and_negative_y(tmp_path):
+    image = np.zeros((48, 64, 3), dtype=np.uint8)
+    valid_path = str(tmp_path / "valid.png")
+    visualize_bbox(image, [10, 8, 20, 15], valid_path)
+    saved_rgb = cv2.cvtColor(cv2.imread(valid_path), cv2.COLOR_BGR2RGB)
+    # 框边界应为绿色 (0, 255, 0)
+    assert tuple(saved_rgb[8, 10]) == (0, 255, 0)
+
+    neg_y_path = str(tmp_path / "neg_y.png")
+    visualize_bbox(image, [10, -5, 20, 15], neg_y_path)
+    saved_neg = cv2.cvtColor(cv2.imread(neg_y_path), cv2.COLOR_BGR2RGB)
+    assert np.array_equal(saved_neg, image)
+
+
+def test_visualize_mask_accepts_01_and_checks_write_failure(tmp_path):
+    import pytest
+    rng = np.random.default_rng(2)
+    image = rng.integers(0, 256, size=(32, 32, 3), dtype=np.uint8)
+    mask01 = rng.integers(0, 2, size=(32, 32), dtype=np.uint8)
+    p1 = str(tmp_path / "m01.png")
+    p2 = str(tmp_path / "m255.png")
+    visualize_mask(image, mask01, p1)
+    visualize_mask(image, mask01 * 255, p2)
+    assert np.array_equal(cv2.imread(p1), cv2.imread(p2))
+    with pytest.raises(RuntimeError):
+        visualize_mask(image, mask01, str(tmp_path / "nonexistent_dir" / "out.png"))

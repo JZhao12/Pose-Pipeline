@@ -103,3 +103,48 @@ def test_read_depth_and_mask(tmp_path):
     np.savetxt(str(d / "cam_K.txt"), np.eye(3)); np.savetxt(str(d / "depth_scale.txt"), [0.001])
     (d / "mesh" / "mesh.obj").write_text("v 0 0 0\n")
     assert check_sequence_dir(str(d)) == 1
+
+
+def test_pose_utils_guards_and_non_zero_start_frame(tmp_path):
+    import cv2
+    from utils.pose_utils import (
+        check_sequence_dir, read_depth_m, validate_tracking_params,
+    )
+    K = np.array([[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]])
+    with pytest.raises(ValueError):
+        image_point_to_xy(K, 320, 240, depth=0.0)
+    with pytest.raises(ValueError):
+        image_point_to_xy(K, 320, 240, depth=-0.5)
+    with pytest.raises(ValueError):
+        image_point_to_xy(np.zeros((3, 3)), 320, 240, depth=1.0)
+
+    behind = _make_mat(np.eye(3), [0.0, 0.0, -0.5])
+    u, v = project_point(K, behind, [0.0, 0.0, 0.0])
+    assert np.isnan(u) and np.isnan(v)
+
+    with pytest.raises(ValueError):
+        validate_tracking_params(0, 3, 0.05)
+    with pytest.raises(ValueError):
+        validate_tracking_params(5, 0, 0.05)
+    with pytest.raises(ValueError):
+        validate_tracking_params(5, 3, 0.0)
+
+    # 非 000000.png 起始帧与缺 depth/ 检查
+    seq = tmp_path / "seq_start10"
+    (seq / "rgb").mkdir(parents=True)
+    (seq / "masks").mkdir()
+    (seq / "mesh").mkdir()
+    cv2.imwrite(str(seq / "rgb" / "000010.png"), np.zeros((4, 5, 3), np.uint8))
+    cv2.imwrite(str(seq / "masks" / "000010.png"), np.ones((4, 5), np.uint8) * 255)
+    np.savetxt(str(seq / "cam_K.txt"), np.eye(3))
+    np.savetxt(str(seq / "depth_scale.txt"), [0.001])
+    (seq / "mesh" / "mesh.obj").write_text("v 0 0 0\n")
+    with pytest.raises(FileNotFoundError):
+        check_sequence_dir(str(seq))  # 缺 depth/
+    (seq / "depth").mkdir()
+    cv2.imwrite(str(seq / "depth" / "000010.png"), np.full((4, 5), 1000, np.uint16))
+    assert check_sequence_dir(str(seq)) == 1
+    with pytest.raises(ValueError):
+        read_depth_m(str(seq / "depth" / "000010.png"), 0.0)
+    with pytest.raises(ValueError):
+        read_depth_m(str(seq / "rgb" / "000010.png"), 0.001)

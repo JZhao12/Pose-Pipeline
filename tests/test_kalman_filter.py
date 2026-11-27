@@ -178,3 +178,30 @@ def test_default_rotation_is_random_walk():
         assert np.allclose(mean_pred[9:12], 0.0)                     # 角速度恒为 0
         mean, cov = kf.update(mean_pred, cov, truth)
     assert rot_err_deg(mean[3:6], truth[3:6]) < 0.3                  # 3°/帧步进下 update 后残差很小
+
+
+def test_invalid_params_raise_value_error():
+    with pytest.raises(ValueError):
+        KalmanFilter6D(0.0)
+    with pytest.raises(ValueError):
+        KalmanFilter6D(-0.1)
+    with pytest.raises(ValueError):
+        KalmanFilter6D(float("nan"))
+    with pytest.raises(ValueError):
+        KalmanFilter6D(0.05, vel_alpha_t=1.5)
+    with pytest.raises(ValueError):
+        KalmanFilter6D(0.05, proc_std_t=0.0)
+
+
+def test_joseph_covariance_stays_spd_under_extreme_small_kf_scale():
+    """极小 kf_scale 下长序列更新后协方差矩阵仍保持严格对称正定（Joseph 形式回归）。"""
+    kf = KalmanFilter6D(1e-4)
+    meas = pose6([0.1, -0.05, 0.8], [0.4, -0.3, 0.9])
+    mean, cov = kf.initiate(meas)
+    for k in range(500):
+        mean, cov = kf.predict(mean, cov)
+        mean, cov = kf.update_from_xy(mean, cov, meas[:2] + np.array([1e-4 * np.sin(k), 0.0]))
+        mean, cov = kf.update(mean, cov, meas)
+        assert np.all(np.isfinite(cov))
+        assert np.allclose(cov, cov.T, atol=1e-15)
+        assert np.linalg.eigvalsh(cov).min() > 0.0
