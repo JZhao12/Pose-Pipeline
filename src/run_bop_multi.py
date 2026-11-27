@@ -14,17 +14,6 @@ import logging
 import os
 import sys
 
-import cv2
-import imageio.v2 as imageio
-import numpy as np
-import torch
-
-from utils.pose_utils import LOST_BBOX, mask_to_bbox, read_depth_m
-from utils.bop_utils import (
-    BopScene, build_label_mask, load_models_info, load_bop_mesh, symmetry_tfs_from_info,
-    is_symmetric, pose_errors, add_error, adds_error, sample_model_points, write_bop_csv,
-)
-
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 foundationpose_path = os.path.join(src_path, "FoundationPose")
 if src_path not in sys.path:
@@ -32,8 +21,26 @@ if src_path not in sys.path:
 if foundationpose_path not in sys.path:
     sys.path.append(foundationpose_path)
 
+import cv2
+import imageio.v2 as imageio
+import numpy as np
+import torch
+
+from utils.pose_utils import LOST_BBOX, mask_to_bbox, read_depth_m, validate_tracking_params
+from utils.bop_utils import (
+    BopScene, build_label_mask, load_models_info, load_bop_mesh, symmetry_tfs_from_info,
+    is_symmetric, pose_errors, add_error, adds_error, sample_model_points, write_bop_csv,
+)
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr   # noqa: E402
 from multi_tracker import ObjectTrack, OBJECT_COLORS                              # noqa: E402
+
+
+def _read_rgb(path):
+    """读 RGB 图并兼容灰度图（H×W → H×W×3）与 RGBA（丢弃 Alpha）。"""
+    img = imageio.imread(path)
+    if img.ndim == 2:
+        img = np.repeat(img[..., None], 3, axis=2)
+    return np.ascontiguousarray(img[..., :3])
 
 
 def _resolve(path):
@@ -68,7 +75,9 @@ def pose_track(
         track_refine_iter: int = 3,
         kf_scale: float = 0.05,
         show_vis: bool = True,
+        split: str = "test",
 ):
+    validate_tracking_params(est_refine_iter, track_refine_iter, kf_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         logging.warning("未检测到 DISPLAY，自动关闭 cv2 窗口（等价于 --no_vis）")
         show_vis = False
@@ -76,7 +85,7 @@ def pose_track(
         raise ValueError(f"mask_source 必须是 cutie 或 gt，收到 {mask_source}")
 
     # 1. 场景、模型、评测点云
-    scene = BopScene(os.path.join(dataset_root, "test", scene_name))
+    scene = BopScene(os.path.join(dataset_root, split, scene_name))
     frame_ids = list(scene.frame_ids)
     if max_frames and max_frames > 0:
         frame_ids = frame_ids[:max_frames]
@@ -152,63 +161,112 @@ def pose_track(
     adds_errs = [[None] * total_frames for _ in range(n_obj)]
     n_frames_gt = [0] * n_obj
     bop_rows = []
+    active = [True] * n_obj
+    last_gt_t = [inst.t.copy() for inst in instances]
+    processed_frames = 0
 
     # 4. 逐帧
-    for i, fid in enumerate(frame_ids):
-        frame_str = f"{fid:06d}"
-        K = scene.cam_K(fid)
-        color = imageio.imread(scene.rgb_path(fid))[..., :3]
-        depth = read_depth_m(scene.depth_path(fid), scene.depth_scale_m(fid))   # 米
-        vis_color = color.copy()
+    try:
+        for i, fid in enumerate(frame_ids):
+            frame_str = f"{fid:06d}"
+            K = scene.cam_K(fid)
+            color = _read_rgb(scene.rgb_path(fid))
+            depth = read_depth_m(scene.depth_path(fid), scene.depth_scale_m(fid))   # 米
+            vis_color = color.copy()
 
-        # 本帧每个实例的真值（按 obj_id 匹配，可能为 None）
-        matched = [scene.find_instance(fid, inst.obj_id, inst.inst_idx) for inst in instances]
+            # 本帧每个实例的真值（按 obj_id + 最近邻匹配且去重，避免同类多实例错配）
+            matched = []
+            used_inst_idxs = set()
+            for k, inst in enumerate(instances):
+                g = scene.find_instance(
+                    fid, inst.obj_id, inst.inst_idx,
+                    ref_t=last_gt_t[k], exclude_inst_idxs=used_inst_idxs,
+                )
+                if g is not None:
+                    used_inst_idxs.add(g.inst_idx)
+                    last_gt_t[k] = g.t.copy()
+                matched.append(g)
 
-        # --- 2D mask ---
-        if i == 0 or mask_source == "gt":
-            label = build_label_mask(scene, fid, matched, shape=color.shape[:2])
-            if i == 0 and tracker_2D is not None:
-                tracker_2D.initialize(color, init_info={"mask": label})
-        else:
-            label = tracker_2D.track_mask(color)
-
-        # --- 3D 估计 ---
-        for k, tr in enumerate(tracks):
-            obj_mask = label == (k + 1)
-            bbox_2d = mask_to_bbox(obj_mask)
-            bbox_seqs[k][i] = bbox_2d
-            if i == 0:
-                pose = tr.register(color, depth, K, obj_mask, est_refine_iter)
+            # --- 2D mask ---
+            if i == 0 or mask_source == "gt":
+                label = build_label_mask(scene, fid, matched, shape=color.shape[:2])
+                if i == 0:
+                    for k in range(n_obj):
+                        if not np.any(label == (k + 1)):
+                            active[k] = False
+                            logging.warning(f"首帧 {frame_str} 缺少 {names[k]} 的可见 mask，将跳过该实例")
+                    if not any(active):
+                        raise RuntimeError(
+                            f"场景 {scene_name} 首帧 {frame_str} 没有任何实例具有有效 mask_visib，无法启动追踪"
+                        )
+                    if tracker_2D is not None:
+                        tracker_2D.initialize(color, init_info={"mask": label})
             else:
-                pose = tr.track(color, depth, K, bbox_2d, track_refine_iter, frame_str)
+                label = tracker_2D.track_mask(color)
 
-            gt_inst = matched[k]
-            if gt_inst is not None:
-                n_frames_gt[k] += 1
-            if pose is None:
-                continue
-            pose_seqs[k][i] = pose
-            np.savetxt(os.path.join(results_dir, names[k], "ob_in_cam", f"{frame_str}.txt"), pose)
-            bop_rows.append({
-                "scene_id": scene.scene_id, "im_id": fid, "obj_id": instances[k].obj_id,
-                "score": 1.0, "R": pose[:3, :3], "t_m": pose[:3, 3], "time": -1,
-            })
-            vis_color = tr.draw(K, vis_color, pose, color=OBJECT_COLORS[k % len(OBJECT_COLORS)], label=names[k])
+            # --- 3D 估计 ---
+            for k, tr in enumerate(tracks):
+                gt_inst = matched[k]
+                if gt_inst is not None:
+                    n_frames_gt[k] += 1
+                if not active[k]:
+                    continue
 
-            if gt_inst is not None:
-                T_gt = gt_inst.pose()
-                t_e, r_e = pose_errors(pose, T_gt, sym_tfs_list[k])
-                t_errs[k][i] = t_e * 1000.0
-                r_errs[k][i] = float(np.rad2deg(r_e))
-                add_errs[k][i] = add_error(pose, T_gt, eval_pts[k]) * 1000.0
-                adds_errs[k][i] = adds_error(pose, T_gt, eval_pts[k]) * 1000.0
+                obj_mask = label == (k + 1)
+                bbox_2d = mask_to_bbox(obj_mask)
+                bbox_seqs[k][i] = bbox_2d
+                if i == 0:
+                    try:
+                        pose = tr.register(color, depth, K, obj_mask, est_refine_iter)
+                    except RuntimeError as e:
+                        if sum(active) == 1:
+                            raise
+                        logging.warning(f"首帧 {frame_str} {names[k]} register 失败，降级跳过该实例：{e}")
+                        active[k] = False
+                        continue
+                else:
+                    pose = tr.track(color, depth, K, bbox_2d, track_refine_iter, frame_str)
 
+                if pose is None:
+                    continue
+                pose_seqs[k][i] = pose
+                np.savetxt(os.path.join(results_dir, names[k], "ob_in_cam", f"{frame_str}.txt"), pose)
+                bop_rows.append({
+                    "scene_id": scene.scene_id, "im_id": fid, "obj_id": instances[k].obj_id,
+                    "score": 1.0, "R": pose[:3, :3], "t_m": pose[:3, 3], "time": -1,
+                })
+                vis_color = tr.draw(K, vis_color, pose, color=OBJECT_COLORS[k % len(OBJECT_COLORS)], label=names[k])
+
+                if gt_inst is not None:
+                    T_gt = gt_inst.pose()
+                    t_e, r_e = pose_errors(pose, T_gt, sym_tfs_list[k])
+                    t_errs[k][i] = t_e * 1000.0
+                    r_errs[k][i] = float(np.rad2deg(r_e))
+                    add_errs[k][i] = add_error(pose, T_gt, eval_pts[k]) * 1000.0
+                    adds_errs[k][i] = adds_error(pose, T_gt, eval_pts[k]) * 1000.0
+
+            imageio.imwrite(os.path.join(results_dir, "pose_visualization", f"{frame_str}.png"), vis_color)
+            processed_frames = i + 1
+
+            if show_vis:
+                cv2.imshow('BOP Multi-Object Pose Tracking', vis_color[..., ::-1])
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    logging.warning("用户按 q 中断，已按实际处理帧数截断输出")
+                    break
+    finally:
         if show_vis:
-            cv2.imshow('BOP Multi-Object Pose Tracking', vis_color[..., ::-1])
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                logging.warning("用户按 q 中断，剩余帧将记为 NaN")
-                break
-        imageio.imwrite(os.path.join(results_dir, "pose_visualization", f"{frame_str}.png"), vis_color)
+            cv2.destroyAllWindows()
+
+    # 若提前中断，同步截断输出长度使 frame_ids.txt / eval.json / pose.npy 一致
+    if processed_frames < total_frames:
+        frame_ids = frame_ids[:processed_frames]
+        total_frames = processed_frames
+        pose_seqs = [p[:total_frames] for p in pose_seqs]
+        bbox_seqs = [b[:total_frames] for b in bbox_seqs]
+        t_errs = [e[:total_frames] for e in t_errs]
+        r_errs = [e[:total_frames] for e in r_errs]
+        add_errs = [e[:total_frames] for e in add_errs]
+        adds_errs = [e[:total_frames] for e in adds_errs]
 
     # 5. 保存结果与评测
     objects_eval = {}
@@ -260,16 +318,15 @@ def pose_track(
             "frame_ids": [int(v) for v in frame_ids], "objects": objects_eval,
         }, f, indent=2, ensure_ascii=False)
 
-    if show_vis:
-        cv2.destroyAllWindows()
     torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="BOP 场景多物体位姿估计（FoundationPose + Cutie + KF）")
     parser.add_argument("--dataset_root", type=str, default=os.path.join("datasets", "ycbv"),
-                        help="BOP 数据集根目录（含 models/ 与 test/），相对路径相对项目根")
-    parser.add_argument("--scene", type=str, required=True, help="test/ 下的场景目录名，如 000048")
+                        help="BOP 数据集根目录（含 models/ 与 split 目录），相对路径相对项目根")
+    parser.add_argument("--split", type=str, default="test", help="BOP 数据集子目录名（如 test / val / train_real）")
+    parser.add_argument("--scene", type=str, required=True, help="split 下的场景目录名，如 000048")
     parser.add_argument("--results_dir", type=str, default=None,
                         help="结果目录，默认 results/<dataset>_<scene>")
     parser.add_argument("--obj_ids", type=str, default="", help="只追踪这些 obj_id，逗号分隔；默认首帧全部实例")
@@ -300,4 +357,5 @@ if __name__ == "__main__":
         track_refine_iter=args.track_refine_iter,
         kf_scale=args.kf_scale,
         show_vis=not args.no_vis,
+        split=args.split,
     )

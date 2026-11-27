@@ -70,8 +70,22 @@ class Cutie(Tracker_2D):
         get_dataset_cfg(cfg)
         self.cutie = CUTIE(cfg).cuda().eval()
         self.cutie.load_weights(torch.load(weights, map_location="cuda"))
-        self.cutie_processor = InferenceCore(self.cutie, cfg=self.cutie.cfg)
+        self._inference_core_cls = InferenceCore
+        self.cutie_processor = None
+        self.reset()
+
+    def reset(self):
+        """重置 Cutie 记忆与物体注册表，避免复用同一实例跨序列追踪时残留旧物体 ID。"""
+        self.cutie_processor = self._inference_core_cls(self.cutie, cfg=self.cutie.cfg)
         self.cutie_processor.max_internal_size = -1
+
+    @staticmethod
+    def _validate_frame(frame: np.ndarray):
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3 or frame.dtype != np.uint8:
+            raise ValueError(
+                f"Cutie 期望 H×W×3 uint8 RGB 图像，收到 type={type(frame).__name__}, "
+                f"shape={getattr(frame, 'shape', None)}, dtype={getattr(frame, 'dtype', None)}"
+            )
 
     def initialize(
             self, 
@@ -80,17 +94,26 @@ class Cutie(Tracker_2D):
             mask_visualization_path: str = None,
             bbox_visualization_path: str = None,
     )->List[int]:
+        self._validate_frame(init_frame)
+        raw_mask = np.asarray(init_info['mask'])
+        if raw_mask.shape[:2] != init_frame.shape[:2]:
+            raise ValueError(
+                f"Cutie.initialize 首帧 mask 尺寸 {raw_mask.shape[:2]} 与图像尺寸 {init_frame.shape[:2]} 不一致"
+            )
+        objects = np.unique(raw_mask)
+        # background "0" does not count as an object
+        objects = objects[objects != 0].astype(int).tolist()
+        if not objects:
+            raise ValueError("Cutie.initialize 收到全零首帧 mask，缺少有效前景目标")
+
+        self.reset()
+
         with torch.no_grad():
             init_frame_tensor = to_tensor(init_frame).cuda().float()
-            
-            init_mask_tensor = torch.from_numpy(np.asarray(init_info['mask']).astype(np.uint8)).cuda()
-            
-            objects = np.unique(init_info['mask'])
-            # background "0" does not count as an object
-            objects = objects[objects != 0].astype(int).tolist()
-            
+            init_mask_tensor = torch.from_numpy(raw_mask.astype(np.uint8)).cuda()
+
             output_prob = self.cutie_processor.step(init_frame_tensor, init_mask_tensor, objects=objects)
-            
+
             # convert output probabilities to an object mask
             mask = self.cutie_processor.output_prob_to_mask(self._threshold_prob(output_prob, self.cutie_seg_threshold))
 
@@ -105,19 +128,16 @@ class Cutie(Tracker_2D):
         if bbox_visualization_path is not None:
             visualize_bbox(init_frame, bbox_xywh, bbox_visualization_path)
 
-        # del init_frame_tensor, init_mask_tensor, output_prob
-        torch.cuda.empty_cache()
-
         return bbox_xywh
 
     def track_mask(self, frame: np.ndarray) -> np.ndarray:
         """跑一帧 Cutie，返回 H×W uint8 标签图（像素值 = 物体 id，0 为背景）。"""
+        self._validate_frame(frame)
         with torch.no_grad():
             frame_tensor = to_tensor(frame).cuda().float()
             output_prob = self.cutie_processor.step(frame_tensor)
             mask = self.cutie_processor.output_prob_to_mask(self._threshold_prob(output_prob, self.cutie_seg_threshold))
             mask_np = mask.cpu().numpy().astype(np.uint8)
-        torch.cuda.empty_cache()
         return mask_np
 
     def track(
@@ -150,12 +170,20 @@ class Cutie(Tracker_2D):
             self, 
             mask_np: np.ndarray,
     ) -> List[int]:
-        # Perform erosion on the mask
-        kernel = np.ones((self.erosion_size, self.erosion_size), np.uint8)
-        mask_np = cv2.erode(mask_np.astype(np.uint8), kernel, iterations=1)
+        raw_u8 = (np.asarray(mask_np) > 0).astype(np.uint8)
+        if not raw_u8.any():
+            return list(LOST_BBOX)
 
-        rows = np.any(mask_np, axis=1)
-        cols = np.any(mask_np, axis=0)
+        # Perform erosion on the mask; 若小目标被核完全吞没则回退原前景避免误判跟丢
+        if self.erosion_size > 1:
+            kernel = np.ones((self.erosion_size, self.erosion_size), np.uint8)
+            eroded = cv2.erode(raw_u8, kernel, iterations=1)
+            mask_u8 = eroded if eroded.any() else raw_u8
+        else:
+            mask_u8 = raw_u8
+
+        rows = np.any(mask_u8, axis=1)
+        cols = np.any(mask_u8, axis=0)
         if np.any(rows) and np.any(cols):
             y_min, y_max = np.where(rows)[0][[0, -1]]
             x_min, x_max = np.where(cols)[0][[0, -1]]

@@ -52,7 +52,16 @@ class InferenceCore:
     def clear_memory(self):
         self.curr_ti = -1
         self.last_mem_ti = 0
+        self.last_mask = None
         self.memory = MemoryManager(cfg=self.cfg, object_manager=self.object_manager)
+
+    def reset(self):
+        self.curr_ti = -1
+        self.last_mem_ti = 0
+        self.last_mask = None
+        self.object_manager = ObjectManager()
+        self.memory = MemoryManager(cfg=self.cfg, object_manager=self.object_manager)
+        self.image_feature_store = ImageFeatureStore(self.network)
 
     def clear_non_permanent_memory(self):
         self.curr_ti = -1
@@ -290,9 +299,16 @@ class InferenceCore:
                     if delete_buffer:
                         self.image_feature_store.delete(self.curr_ti)
                     log.warn('Trying to insert an empty mask as memory!')
-                    return torch.zeros((1, key.shape[-2] * 16, key.shape[-1] * 16),
-                                       device=key.device,
-                                       dtype=key.dtype)
+                    empty_prob = torch.zeros((1, key.shape[-2] * 16, key.shape[-1] * 16),
+                                             device=key.device,
+                                             dtype=key.dtype)
+                    empty_prob = unpad(empty_prob, self.pad)
+                    if resize_needed:
+                        empty_prob = F.interpolate(empty_prob.unsqueeze(0),
+                                                   size=(h, w),
+                                                   mode='bilinear',
+                                                   align_corners=False)[0]
+                    return empty_prob
                 mask = torch.stack(
                     [mask == objects[mask_id] for mask_id, _ in enumerate(corresponding_tmp_ids)],
                     dim=0)

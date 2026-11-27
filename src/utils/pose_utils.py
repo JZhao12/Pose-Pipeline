@@ -55,12 +55,19 @@ def bbox_center(bbox):
 def image_point_to_xy(K, u, v, depth):
     """像素点 (u, v) 在深度 depth（米）处反投影得到相机系 (tx, ty)。"""
     K = np.asarray(K, dtype=np.float64)
+    if K.shape != (3, 3) or abs(K[0, 0]) < 1e-12 or abs(K[1, 1]) < 1e-12:
+        raise ValueError(f"相机内参矩阵 K 无效或焦距为 0：{K}")
+    depth = float(depth)
+    if not np.isfinite(depth) or depth <= 0.0:
+        raise ValueError(f"反投影深度必须为有限正数，收到 {depth}")
     return float((u - K[0, 2]) * depth / K[0, 0]), float((v - K[1, 2]) * depth / K[1, 1])
 
 
 def project_point(K, ob_in_cam, point_3d):
-    """物体系 3D 点 → 像素 (u, v)，float。"""
+    """物体系 3D 点 → 像素 (u, v)，float；点位于相机后方或深度接近 0 时返回 (nan, nan)。"""
     p = to_numpy_mat(ob_in_cam) @ np.r_[np.asarray(point_3d, dtype=np.float64).reshape(3), 1.0]
+    if not np.isfinite(p[2]) or p[2] <= 1e-12:
+        return float("nan"), float("nan")
     K = np.asarray(K, dtype=np.float64)
     return float(K[0, 0] * p[0] / p[2] + K[0, 2]), float(K[1, 1] * p[1] / p[2] + K[1, 2])
 
@@ -75,12 +82,28 @@ def is_plausible_pose(pose):
     return bool(np.all(np.isfinite(mat)) and MIN_DEPTH_M < mat[2, 3] < MAX_DEPTH_M)
 
 
+def validate_tracking_params(est_refine_iter: int, track_refine_iter: int, kf_scale: float):
+    """校验追踪入口通用超参，避免非法 0 次精修在深层抛 UnboundLocalError。"""
+    if int(est_refine_iter) < 1:
+        raise ValueError(f"est_refine_iter 必须 >= 1，收到 {est_refine_iter}")
+    if int(track_refine_iter) < 1:
+        raise ValueError(f"track_refine_iter 必须 >= 1，收到 {track_refine_iter}")
+    kf_scale = float(kf_scale)
+    if not np.isfinite(kf_scale) or kf_scale <= 0.0:
+        raise ValueError(f"kf_scale 必须为有限正数，收到 {kf_scale}")
+
+
 def read_depth_m(path, depth_scale):
     """读 16 位深度 PNG 并换算成米；无效像素（raw==0）保持 0。"""
+    depth_scale = float(depth_scale)
+    if not np.isfinite(depth_scale) or depth_scale <= 0.0:
+        raise ValueError(f"depth_scale 必须为有限正数，收到 {depth_scale}")
     raw = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if raw is None:
         raise FileNotFoundError(f"深度图读取失败：{path}")
-    return raw.astype(np.float32) * float(depth_scale)
+    if raw.ndim != 2:
+        raise ValueError(f"深度图应为单通道 2D 数组，实际 shape={raw.shape}：{path}")
+    return raw.astype(np.float32) * depth_scale
 
 
 def read_mask(path):
@@ -97,13 +120,23 @@ def check_sequence_dir(video_dir):
     """运行前检查 testcase 目录结构，缺什么就报什么，返回 (rgb 文件数)。"""
     if not os.path.isdir(video_dir):
         raise FileNotFoundError(f"testcase 目录不存在：{video_dir}")
-    n_rgb = len(glob.glob(os.path.join(video_dir, "rgb", "*.png")))
-    if n_rgb == 0:
+    rgb_files = sorted(glob.glob(os.path.join(video_dir, "rgb", "*.png")))
+    if not rgb_files:
         raise FileNotFoundError(f"{video_dir}/rgb/ 下没有 png 图像")
-    for name in ("cam_K.txt", "depth_scale.txt", os.path.join("masks", "000000.png"), os.path.join("mesh", "mesh.obj")):
+    depth_dir = os.path.join(video_dir, "depth")
+    if not os.path.isdir(depth_dir):
+        raise FileNotFoundError(f"缺少深度图目录：{depth_dir}")
+    first_frame = os.path.basename(rgb_files[0])
+    for name in (
+        "cam_K.txt",
+        "depth_scale.txt",
+        os.path.join("depth", first_frame),
+        os.path.join("masks", first_frame),
+        os.path.join("mesh", "mesh.obj"),
+    ):
         if not os.path.exists(os.path.join(video_dir, name)):
             raise FileNotFoundError(f"缺少 {os.path.join(video_dir, name)}")
-    return n_rgb
+    return len(rgb_files)
 
 
 def mask_to_bbox(mask):

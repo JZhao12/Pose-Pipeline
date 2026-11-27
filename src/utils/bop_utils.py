@@ -97,15 +97,26 @@ class BopScene:
             ))
         return out
 
-    def find_instance(self, frame_id, obj_id, inst_idx):
-        """在某帧找物体 obj_id 的真值：优先取第 inst_idx 项（同一实例通常下标不变），否则取第一个同 obj_id 的项，没有返回 None。"""
+    def find_instance(self, frame_id, obj_id, inst_idx, ref_t=None, exclude_inst_idxs=None):
+        """在某帧找物体 obj_id 的真值。
+
+        - 若提供 ref_t（上一帧或预测的 3D 平移，单位米），优先在未排除的同 obj_id 候选中选距离最近的，
+          避免同类多实例中某一实例消失后下标错位。
+        - 否则优先取第 inst_idx 项（同一实例通常下标不变），再回退到首个同 obj_id 的项；没有返回 None。
+        """
         insts = self.gt(frame_id)
-        if 0 <= inst_idx < len(insts) and insts[inst_idx].obj_id == obj_id:
-            return insts[inst_idx]
-        for inst in insts:
-            if inst.obj_id == obj_id:
+        excluded = set(exclude_inst_idxs) if exclude_inst_idxs else set()
+        candidates = [inst for inst in insts if inst.obj_id == obj_id and inst.inst_idx not in excluded]
+        if not candidates:
+            return None
+        if ref_t is not None:
+            ref_t = np.asarray(ref_t, dtype=np.float64).reshape(3)
+            if np.all(np.isfinite(ref_t)):
+                return min(candidates, key=lambda inst: float(np.linalg.norm(inst.t - ref_t)))
+        for inst in candidates:
+            if inst.inst_idx == inst_idx:
                 return inst
-        return None
+        return candidates[0]
 
 
 def build_label_mask(scene, frame_id, instances, shape=None):
@@ -181,8 +192,10 @@ def symmetry_tfs_from_info(info, rot_step_deg=5.0):
         axis = axis / np.linalg.norm(axis)
         for ang in np.arange(0.0, 360.0, float(rot_step_deg)):   # 含 0°（与 FoundationPose 的实现一致，单位阵会重复一次）
             tf = np.eye(4)
-            tf[:3, :3] = Rotation.from_rotvec(axis * np.deg2rad(ang)).as_matrix()
-            tf[:3, 3] = offset
+            R_sym = Rotation.from_rotvec(axis * np.deg2rad(ang)).as_matrix()
+            tf[:3, :3] = R_sym
+            # 绕过点 offset 的轴旋转 R：x' = R (x - offset) + offset = R x + (I - R) offset
+            tf[:3, 3] = (np.eye(3) - R_sym) @ offset
             tfs.append(tf)
     return np.asarray(tfs, dtype=np.float64).reshape(-1, 4, 4)
 

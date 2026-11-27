@@ -74,11 +74,15 @@ class KalmanFilter6D:
         self.init_std_vt = init_std_vt
         self.init_std_w = init_std_w
 
-        assert self.measurement_noise_scale > 0, "measurement_noise_scale 必须 > 0"
-        assert 0.0 <= vel_alpha_t <= 1.0 and 0.0 <= vel_alpha_rot <= 1.0, "vel_alpha_* 必须在 [0, 1] 内"
+        if not np.isfinite(self.measurement_noise_scale) or self.measurement_noise_scale <= 0:
+            raise ValueError("measurement_noise_scale 必须为有限正数")
+        if not (0.0 <= vel_alpha_t <= 1.0 and 0.0 <= vel_alpha_rot <= 1.0):
+            raise ValueError("vel_alpha_* 必须在 [0, 1] 内")
         for name in ("proc_std_t", "proc_std_rot", "proc_std_vt", "proc_std_w", "meas_std_t", "meas_std_rot",
                      "xy_std_per_depth", "init_std_t", "init_std_rot", "init_std_vt", "init_std_w"):
-            assert getattr(self, name) > 0, f"{name} 必须 > 0"
+            val = getattr(self, name)
+            if not np.isfinite(val) or val <= 0:
+                raise ValueError(f"{name} 必须为有限正数")
 
     # ---------- 旋转工具 ----------
     @staticmethod
@@ -106,7 +110,9 @@ class KalmanFilter6D:
 
     def _gain(self, covariance, update_mat, projected_cov):
         """K = P Hᵀ S⁻¹，用 Cholesky 求解。"""
-        chol_factor, lower = scipy.linalg.cho_factor(projected_cov, lower=True, check_finite=False)
+        chol_factor, lower = scipy.linalg.cho_factor(
+            self._symmetrize(projected_cov), lower=True, check_finite=False
+        )
         return scipy.linalg.cho_solve(
             (chol_factor, lower), np.dot(covariance, update_mat.T).T, check_finite=False).T
 
@@ -139,35 +145,56 @@ class KalmanFilter6D:
         new_cov = np.linalg.multi_dot((self._motion_mat, covariance, self._motion_mat.T)) + motion_cov
         return new_mean, self._symmetrize(new_cov)
 
-    def project(self, mean, covariance):
-        """6D 观测空间：返回名义位姿与 S = H P Hᵀ + R。"""
+    def _meas_cov(self):
         s = self.measurement_noise_scale
         std = [s * self.meas_std_t] * 3 + [s * self.meas_std_rot] * 3
-        innovation_cov = np.diag(np.square(std))
+        return np.diag(np.square(std))
+
+    def _meas_cov_xy(self, mean):
+        std_xy = [self.xy_std_per_depth * self._depth_scale(mean)] * 2
+        return np.diag(np.square(std_xy))
+
+    def project(self, mean, covariance):
+        """6D 观测空间：返回名义位姿与 S = H P Hᵀ + R。"""
+        innovation_cov = self._meas_cov()
         projected_cov = np.linalg.multi_dot((self._update_mat, covariance, self._update_mat.T)) + innovation_cov
-        return np.array(mean[:6], dtype=np.float64, copy=True), projected_cov
+        return np.array(mean[:6], dtype=np.float64, copy=True), self._symmetrize(projected_cov)
 
     def project_for_xy(self, mean, covariance):
         """xy 观测空间：噪声随深度线性放大，与横向偏移无关。"""
-        std_xy = [self.xy_std_per_depth * self._depth_scale(mean)] * 2
-        innovation_cov = np.diag(np.square(std_xy))
+        innovation_cov = self._meas_cov_xy(mean)
         projected_cov = np.linalg.multi_dot((self._update_mat_xy, covariance, self._update_mat_xy.T)) + innovation_cov
-        return np.array(mean[:2], dtype=np.float64, copy=True), projected_cov
+        return np.array(mean[:2], dtype=np.float64, copy=True), self._symmetrize(projected_cov)
 
     def update(self, mean, covariance, measurement):
-        """用完整 6D 位姿观测 [t, rotvec] 修正。"""
-        _, projected_cov = self.project(mean, covariance)
+        """用完整 6D 位姿观测 [t, rotvec] 修正（Joseph 稳定协方差形式）。"""
+        meas_cov = self._meas_cov()
+        projected_cov = self._symmetrize(
+            np.linalg.multi_dot((self._update_mat, covariance, self._update_mat.T)) + meas_cov
+        )
         kalman_gain = self._gain(covariance, self._update_mat, projected_cov)
         innovation = self.residual(mean, measurement)
         new_mean = self._apply_correction(mean, np.dot(kalman_gain, innovation))
-        new_cov = covariance - np.linalg.multi_dot((kalman_gain, projected_cov, kalman_gain.T))
+        ikh = np.eye(covariance.shape[0]) - np.dot(kalman_gain, self._update_mat)
+        new_cov = (
+            np.linalg.multi_dot((ikh, covariance, ikh.T))
+            + np.linalg.multi_dot((kalman_gain, meas_cov, kalman_gain.T))
+        )
         return new_mean, self._symmetrize(new_cov)
 
     def update_from_xy(self, mean, covariance, measurement_xy):
-        """只用 (tx, ty) 修正。"""
-        projected_mean, projected_cov = self.project_for_xy(mean, covariance)
+        """只用 (tx, ty) 修正（Joseph 稳定协方差形式）。"""
+        meas_cov = self._meas_cov_xy(mean)
+        projected_mean = np.array(mean[:2], dtype=np.float64, copy=True)
+        projected_cov = self._symmetrize(
+            np.linalg.multi_dot((self._update_mat_xy, covariance, self._update_mat_xy.T)) + meas_cov
+        )
         kalman_gain = self._gain(covariance, self._update_mat_xy, projected_cov)
         innovation = np.asarray(measurement_xy, dtype=np.float64).reshape(2) - projected_mean
         new_mean = self._apply_correction(mean, np.dot(kalman_gain, innovation))
-        new_cov = covariance - np.linalg.multi_dot((kalman_gain, projected_cov, kalman_gain.T))
+        ikh = np.eye(covariance.shape[0]) - np.dot(kalman_gain, self._update_mat_xy)
+        new_cov = (
+            np.linalg.multi_dot((ikh, covariance, ikh.T))
+            + np.linalg.multi_dot((kalman_gain, meas_cov, kalman_gain.T))
+        )
         return new_mean, self._symmetrize(new_cov)
