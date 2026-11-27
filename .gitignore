@@ -2,6 +2,9 @@
 /offline/
 /results/
 /datasets/
+/cache/
+/assets/objects/*
+!/assets/objects/README.md
 /tmp/
 /outputs/
 /.hydra/

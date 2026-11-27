@@ -17,6 +17,7 @@
   <a href="#architecture">Architecture</a> &bull;
   <a href="#visualisation-results">Results</a> &bull;
   <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#7-online-real-time-gui">Online GUI</a> &bull;
   <a href="#installation">Installation</a> &bull;
   <a href="#how-it-works">How It Works</a> &bull;
   <a href="#tests">Tests</a> &bull;
@@ -27,7 +28,7 @@
 
 ---
 
-Given a metric CAD model of a rigid object and an RGB-D sequence, **Pose-Pipeline** localizes the object in frame 0, registers its initial 6-DoF pose, and tracks it frame by frame through hand occlusion and rapid 3D motion—without any object-specific training.
+Given a metric CAD model of a rigid object and an RGB-D sequence (or live Intel RealSense stream), **Pose-Pipeline** localizes the object, registers its initial 6-DoF pose, and tracks it frame by frame through hand occlusion and rapid 3D motion—without any object-specific training. It supports both **offline single-/multi-object & BOP evaluation scripts** and an **interactive PySide6 online real-time GUI**.
 
 ## Architecture
 
@@ -35,9 +36,10 @@ Given a metric CAD model of a rigid object and an RGB-D sequence, **Pose-Pipelin
   <img src="docs/images/pipeline_overview.png" alt="Pose-Pipeline Method Overview" width="100%">
 </p>
 
-- **Optional Offline Pre-processing (`cnosv2/`)**: Decoupled from `src/`. Renders CAD templates with `pyrender`, generates proposals with SAM 2.1, matches with DINOv3 ViT-L/16 features (Top-5 cosine similarity), and writes `masks/000000.png`. Any external 0/255 frame-0 mask can be used instead.
+- **Optional Offline Pre-processing (`cnosv2/`)**: Decoupled from offline `src/` scripts by default. Renders CAD templates with `pyrender`, generates proposals with SAM 2.1, matches with DINOv3 ViT-L/16 features (Top-5 cosine similarity), and writes `masks/000000.png`. Any external 0/255 frame-0 mask can be used instead.
 - **Frame 0 Initialization (`src/`)**: `FoundationPose.register()` estimates the initial 6-DoF pose from frame 0 RGB-D and the mask, `Cutie.initialize()` registers the foreground target(s), and `KalmanFilter6D` initializes its 12-D tangent-space state in the centered mesh frame.
-- **Frames 1..N Tracking & Recovery (`src/`)**: Each frame runs `KF.predict()` &rarr; `Cutie.track_mask()` &rarr; 2D box-center `KF.update_from_xy()` &rarr; `FoundationPose.track_one()` &rarr; full 6-D `KF.update()`, with velocity-zeroing and covariance-clamped recovery when a pose estimate fails plausibility checks.
+- **Frames 1..N Tracking & Recovery (`src/`)**: Each frame runs `KF.predict()` &rarr; `Cutie.track_mask()` &rarr; 2D box-center `KF.update_from_xy()` &rarr; `FoundationPose.track_one()` &rarr; full 6-D `KF.update()`, with velocity-zeroing, covariance-clamped recovery, and optional lazy CNOS re-detection (`src/redetector.py`) when targets are lost or re-enter the view.
+- **Online Real-Time GUI (`src/run_online.py`, `src/online/`)**: Interactive PySide6 desktop application supporting live Intel RealSense RGB-D streams and camera-free offline replay debugging. Reuses `ObjectTrack` and `Cutie` with a global singleton model pool (SAM 2.1 + DINOv3 + FoundationPose + Cutie loaded once), decoupled camera/GPU threads, in-memory CNOS segmentation, fingerprinted template/feature caching (`cache/templates/`), live parameter tuning, and real-time 6-DoF pose telemetry.
 
 > Tested on Linux (Ubuntu), Python 3.10, PyTorch 2.8.0 + CUDA 12.8, GCC 12.4, NVIDIA RTX 5070 (`sm_120`) and RTX 3090 (`sm_86`).
 
@@ -134,15 +136,34 @@ python src/run_bop_multi.py --scene 000048 \
 - `--mask_source cutie` (default): initializes Cutie from frame-0 ground-truth `mask_visib/` and propagates masks with Cutie for frames `1..N`.
 - `--mask_source gt`: skips Cutie entirely and uses ground-truth `mask_visib/` on every frame.
 
+### 7. Online Real-Time GUI
+
+Place metric CAD models in the dedicated object asset library `assets/objects/<name>/mesh/mesh.obj` (see [assets/objects/README.md](assets/objects/README.md)), then launch the PySide6 desktop GUI:
+
+```bash
+# Live Intel RealSense RGB-D stream:
+python src/run_online.py [--width 640 --height 480 --fps 30] [--object medbox] [--hardware_reset]
+
+# Camera-free replay debugging using any offline/ sequence:
+python src/run_online.py --replay offline/medbox_D435 --object medbox --fps 15 --start_paused
+```
+
+- **Workflow**: Select an object &rarr; click **`1. Initialise`** (loads CAD mesh, renders/reuses 42-view templates and DINOv3 features under `cache/templates/<name>/`) &rarr; **`2. Segment`** (captures current frame, runs in-memory SAM 2.1 + DINOv3 segmentation, previews overlay) &rarr; **`3. Start Pose`** / **`Stop Pose`** (or one-click **`Segment & Track`**).
+- **Dual Viewports**: Main viewport renders live RGB with 3D OBB, XYZ axes, and HUD overlay; auxiliary viewport switches live between **`CNOS Segmentation`**, **`Live Cutie 2D Mask`**, and **`Depth Colormap (m)`**.
+- **Replay Debugging (`--replay`)**: Adds `Pause/Resume`, `Step` (exact single-frame stepping without advancing the KF while paused), `Restart`, and `Use Frame-0 Mask` controls.
+- **Live Controls & Telemetry**: Hot-adjustable `est_refine_iter`, `track_refine_iter`, `kf_scale`, `conf_threshold`, `stability_score_thresh`, and `template_radius`, with real-time Camera/Tracking FPS, latency (ms), CNOS score, translation (mm), XYZ Euler angles (deg), 2D bbox, and lost-frame streak.
+
 ---
 
 ## Repository Layout
 
 | Path | Description | Tracked in Repo? |
 |---|---|---|
-| `src/` | Core tracking pipeline (`run_offline.py`, `run_offline_multi.py`, `run_bop_multi.py`, `run_offline_video.py`, `run_realsense.py`, `VOT.py`, `multi_tracker.py`, `utils/`) | Yes |
-| `tests/` | CPU unit tests and opt-in GPU smoke test | Yes |
+| `src/` | Core offline & online tracking pipeline (`run_offline.py`, `run_offline_multi.py`, `run_bop_multi.py`, `run_offline_video.py`, `run_realsense.py`, `run_online.py`, `online/`, `redetector.py`, `VOT.py`, `multi_tracker.py`, `utils/`) | Yes |
+| `tests/` | CPU unit tests, PySide6 offscreen GUI tests, and opt-in GPU / RealSense tests | Yes |
 | `docs/` | README figures (`docs/images/`) and CNOS patch (`docs/cnosv2_changes_vs_upstream_298d1f3.patch`) | Yes |
+| `assets/objects/` | Dedicated CAD object asset library for online mode (`<name>/mesh/mesh.obj`) | Layout README only |
+| `cache/` | Local rendered CNOS template and DINOv3 feature caches for online mode | **No** |
 | `FoundationPose/` | Vendored FoundationPose with local build fixes (PR #369, C++17, CUDA 12.8). NVIDIA non-commercial license | Yes (source only) |
 | `Cutie/` | Vendored Cutie video object segmentation | Yes (source only) |
 | `cnosv2/` | Vendored CNOS adapted to SAM 2.1 + DINOv3 for offline first-frame segmentation | Yes (source only) |
@@ -223,7 +244,8 @@ cd ..
 # Reconcile cross-subproject dependency constraints:
 pip install -e Cutie "numpy==1.26.4" "huggingface-hub>=0.34.0,<1.0" "gradio<6" \
     "wandb>=0.19" "warp-lang>=1.7,<2" "ml-dtypes==0.5.4"
-pip install pyrealsense2==2.53.1.4623     # optional: for src/run_realsense.py
+pip install pyrealsense2==2.53.1.4623     # optional: for src/run_realsense.py & src/run_online.py
+pip install PySide6                        # optional: for src/run_online.py GUI
 pip install pytest                         # optional: for tests/
 ```
 
@@ -272,6 +294,20 @@ datasets/ycbv/
 └── test/<scene>/  rgb/, depth/, mask_visib/, scene_camera.json, scene_gt.json
 ```
 
+### Online Object Assets & Template Cache (`assets/objects/`, `cache/templates/`)
+
+```text
+assets/objects/
+└── <name>/
+    └── mesh/mesh.obj (+ .mtl, textures)   # Metric CAD model in meters (.obj/.ply also supported)
+
+cache/templates/
+└── <name>/
+    ├── 000000.png .. 000041.png           # 42-view rendered RGBA templates (auto-rebuilt on mesh/param change)
+    ├── meta.json                          # Mesh fingerprint, camera K, resolution, radius, lighting metadata
+    └── ref_feats.pt                       # Cached DINOv3 template descriptors
+```
+
 ---
 
 ## Outputs
@@ -301,8 +337,8 @@ datasets/ycbv/
 
 ## How It Works
 
-### 1. Decoupled Offline First-Frame Segmentation (`cnosv2/`)
-`src/` contains zero imports from `cnosv2/`. When used offline:
+### 1. First-Frame Segmentation (`cnosv2/` & `src/online/cnos_service.py`)
+Offline scripts keep `cnosv2/` decoupled by default (only lazily loaded when re-detection or online mode is used). When used offline:
 - `render_pipeline.sh` renders CAD templates via `pyrender` (`EGL`, `obj_poses_level0.npy`, radius `0.4 m`, auto `0.001` mm-to-m scaling when mesh diameter `> 10.0` for non-hot3d objects).
 - `inference_pipeline.sh` runs `inference_custom.py` with `--stability_score_thresh 0.8`: SAM 2.1 (`sam2.1_hiera_l`, width resized to `640px`) extracts mask proposals, DINOv3 (`dinov3_vitl16` `x_norm_clstoken` on `CropResizePad(224)`) scores proposals by **Top-5 template cosine similarity**, filters `scores > 0.5`, and saves `masks/000000.png`.
 
@@ -328,19 +364,27 @@ If the KF seed or refiner output fails `is_plausible_pose` (non-finite entry or 
 - Inflates covariance via `kf.predict()` and clamps element-wise variances to `max_var = [0.25]*3 + [1.0]*3 + [0.05]*3 + [0.25]*3` while preserving correlation structure.
 - Emits `NaN` in `pose.npy` (no `ob_in_cam/*.txt` file) and logs a warning once at `30` consecutive lost frames (`LOST_WARN_FRAMES = 30`).
 
+### 5. Online Real-Time Pipeline (`src/online/`, `src/run_online.py`)
+- **Decoupled Two-Thread Execution**: `FrameSource` (`RealSenseSource` with metric `depth_scale`, or `OfflineReplaySource`) runs on a dedicated capture thread updating a single-slot latest-frame buffer so live preview stays smooth with zero queue lag; a single GPU/EGL worker thread serializes all CNOS, `pyrender`, Cutie, and FoundationPose work to avoid CUDA/Hydra/nvdiffrast thread contention.
+- **Global Singleton Model Pool**: `TrackingModelPool` (`ScorePredictor`, `PoseRefinePredictor`, `RasterizeCudaContext`, `Cutie`) and `CNOSService` (SAM 2.1 + DINOv3) are loaded once per process. Switching objects only loads the new mesh and cached/computed template descriptors; restarting tracking resets Cutie memory in milliseconds via `Cutie.reset()`.
+- **In-Memory Segmentation & Caching**: `CNOSService` isolates the `cnosv2` `src.*` namespace, renders 42-view templates into `cache/templates/<name>/` with mesh/camera/parameter fingerprinting (`meta.json` + `ref_feats.pt`), applies RGBA alpha premultiplication + ImageNet normalization, and segments live RGB frames purely in memory without temporary disk round-trips.
+- **Shared Tracking Core**: Reuses `ObjectTrack` and `Cutie` directly, inheriting the `SO(3)` error-state Kalman filter, Joseph covariance update, and occlusion recovery.
+
 ---
 
 ## Tests
 
 ```bash
-# CPU unit tests (Kalman filter, pose utils, BOP utils, visualization, regression checks):
-python -m pytest -q -p no:cacheprovider tests/ --ignore=tests/test_gpu_smoke.py
+# CPU unit tests (Kalman filter, pose utils, BOP utils, online backend/GUI, regression checks):
+python -m pytest -q -p no:cacheprovider tests/ --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py
 
-# Full test suite including GPU smoke test (requires model weights + offline/{teabox_D435,medbox_D435}):
+# Full test suite including offline & online GPU + RealSense tests:
 PP_GPU_TESTS=1 python -m pytest -q -p no:cacheprovider tests/
 ```
 
-The opt-in GPU smoke test (`tests/test_gpu_smoke.py`) builds an isolated temporary sandbox, runs 6 frames of single- and multi-object tracking without modifying `results/`, and also exercises 4 keyframes of `run_bop_multi.py` (`--mask_source cutie` and `gt`) if `datasets/ycbv/test/000048` is present.
+- **Offline GPU smoke (`tests/test_gpu_smoke.py`)**: Builds an isolated temporary sandbox, runs 6 frames of single- and multi-object tracking without modifying `results/`, and exercises 4 keyframes of `run_bop_multi.py` (`--mask_source cutie` and `gt`) if `datasets/ycbv/test/000048` is present.
+- **Online CPU / Offscreen GUI (`tests/test_online_cpu.py`)**: Covers `assets/objects/` discovery & fingerprinting, `OfflineReplaySource` metric depth & pause/step semantics, CNOS filtering guards & namespace isolation, backend state machine / occlusion recovery / singleton reuse, and PySide6 offscreen GUI lifecycle (`QT_QPA_PLATFORM=offscreen`).
+- **Online GPU & RealSense (`tests/test_online_gpu.py`)**: End-to-end verification of 42-view rendering/caching + in-memory CNOS segmentation, full-stack online tracking + hot object switching, live Intel RealSense metric depth capture, and PySide6 + GPU coexistence.
 
 ---
 
