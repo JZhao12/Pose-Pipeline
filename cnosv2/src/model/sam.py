@@ -81,12 +81,22 @@ class CustomSamAutomaticMaskGenerator(SamAutomaticMaskGenerator):
         return resized_image
 
     def postprocess_resize(self, detections, orig_size):
-        detections["masks"] = F.interpolate(
-            detections["masks"].unsqueeze(1).float(),
-            size=(orig_size[0], orig_size[1]),
-            mode="bilinear",
-            align_corners=False,
-        )[:, 0, :, :]
+        if len(detections["masks"]) == 0:
+            detections["masks"] = torch.zeros(
+                (0, orig_size[0], orig_size[1]),
+                dtype=torch.bool,
+                device=detections["masks"].device,
+            )
+            return detections
+        detections["masks"] = (
+            F.interpolate(
+                detections["masks"].unsqueeze(1).float(),
+                size=(orig_size[0], orig_size[1]),
+                mode="bilinear",
+                align_corners=False,
+            )[:, 0, :, :]
+            > 0.5
+        )
         scale = orig_size[1] / self.segmentor_width_size
         detections["boxes"] = detections["boxes"].float() * scale
         detections["boxes"][:, [0, 2]] = torch.clamp(
@@ -141,7 +151,13 @@ class CustomSamAutomaticMaskGenerator(SamAutomaticMaskGenerator):
             )
             data.filter(keep_by_nms)
 
-        data["masks"] = [torch.from_numpy(rle_to_mask(rle)) for rle in data["rles"]]
+        if len(data["rles"]) == 0:
+            device = data["boxes"].device if "boxes" in data._stats else self.predictor.device
+            return {
+                "masks": torch.zeros((0, orig_size[0], orig_size[1]), dtype=torch.bool, device=device),
+                "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
+            }
+        data["masks"] = [torch.from_numpy(rle_to_mask(rle)).bool() for rle in data["rles"]]
         data["masks"] = torch.stack(data["masks"])
         return {"masks": data["masks"].to(data["boxes"].device), "boxes": data["boxes"]}
 

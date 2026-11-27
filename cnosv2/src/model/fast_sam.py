@@ -35,8 +35,6 @@ class CustomYOLO(YOLO):
         self.overrides["max_det"] = max_det
         self.overrides["verbose"] = verbose
         self.overrides["imgsz"] = segmentor_width_size
-
-        self.overrides["conf"] = 0.25
         self.overrides["mode"] = "predict"
         self.overrides["save"] = False
 
@@ -64,6 +62,7 @@ class CustomYOLO(YOLO):
             verbose=verbose,
         )
         self.predictor.device = device
+        self.selected_device = device
         self.predictor.model.eval()
         logging.info(f"Setup model at device {device} done!")
 
@@ -92,12 +91,22 @@ class FastSAM(object):
         logging.info(f"Init FastSAM done!")
 
     def postprocess_resize(self, detections, orig_size, update_boxes=False):
-        detections["masks"] = F.interpolate(
-            detections["masks"].unsqueeze(1).float(),
-            size=(orig_size[0], orig_size[1]),
-            mode="bilinear",
-            align_corners=False,
-        )[:, 0, :, :]
+        if len(detections["masks"]) == 0:
+            detections["masks"] = torch.zeros(
+                (0, orig_size[0], orig_size[1]),
+                dtype=torch.bool,
+                device=detections["masks"].device,
+            )
+            return detections
+        detections["masks"] = (
+            F.interpolate(
+                detections["masks"].unsqueeze(1).float(),
+                size=(orig_size[0], orig_size[1]),
+                mode="bilinear",
+                align_corners=False,
+            )[:, 0, :, :]
+            > 0.5
+        )
         if update_boxes:
             scale = orig_size[1] / self.segmentor_width_size
             detections["boxes"] = detections["boxes"].float() * scale
@@ -111,17 +120,24 @@ class FastSAM(object):
 
     @torch.no_grad()
     def generate_masks(self, image) -> List[Dict[str, Any]]:
-        if self.segmentor_width_size is not None:
-            orig_size = image.shape[:2]
+        orig_size = image.shape[:2]
         detections = self.model(image)
+        device = getattr(self.model.predictor, "device", self.current_device) or torch.device("cpu")
+        self.current_device = device
+
+        if detections[0].masks is None or len(detections[0].masks.data) == 0:
+            return {
+                "masks": torch.zeros((0, orig_size[0], orig_size[1]), dtype=torch.bool, device=device),
+                "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
+            }
 
         masks = detections[0].masks.data
         boxes = detections[0].boxes.data[:, :4]  # two lasts:  confidence and class
 
         # define class data
         mask_data = {
-            "masks": masks.to(self.current_device),
-            "boxes": boxes.to(self.current_device),
+            "masks": masks.to(device),
+            "boxes": boxes.to(device),
         }
         if self.segmentor_width_size is not None:
             mask_data = self.postprocess_resize(mask_data, orig_size)

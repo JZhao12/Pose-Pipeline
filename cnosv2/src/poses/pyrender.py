@@ -1,16 +1,15 @@
+import os
+os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+
 import numpy as np
 import pyrender
 import trimesh
-import os
 from PIL import Image
-import numpy as np
 import os.path as osp
 from tqdm import tqdm
 import argparse
 from src.utils.trimesh_utils import as_mesh
 from src.utils.trimesh_utils import get_obj_diameter
-os.environ["DISPLAY"] = ":1"
-os.environ["PYOPENGL_PLATFORM"] = "egl"
 
 
 def render(
@@ -50,13 +49,15 @@ def render(
     )
     scene.add(camera, pose=cam_pose)
     render_engine = pyrender.OffscreenRenderer(img_size[1], img_size[0])
-    cad_node = scene.add(mesh, pose=np.eye(4), name="cad")
-
-    for idx_frame in range(obj_poses.shape[0]):
-        scene.set_pose(cad_node, obj_poses[idx_frame] @ re_center_transform)
-        rgb, depth = render_engine.render(scene, pyrender.constants.RenderFlags.RGBA)
-        rgb = Image.fromarray(np.uint8(rgb))
-        rgb.save(osp.join(output_dir, f"{idx_frame:06d}.png"))
+    try:
+        cad_node = scene.add(mesh, pose=np.eye(4), name="cad")
+        for idx_frame in range(obj_poses.shape[0]):
+            scene.set_pose(cad_node, obj_poses[idx_frame] @ re_center_transform)
+            rgb, depth = render_engine.render(scene, pyrender.constants.RenderFlags.RGBA)
+            rgb = Image.fromarray(np.uint8(rgb))
+            rgb.save(osp.join(output_dir, f"{idx_frame:06d}.png"))
+    finally:
+        render_engine.delete()
 
 
 if __name__ == "__main__":
@@ -93,17 +94,17 @@ if __name__ == "__main__":
         img_size = [480, 640]
         is_tless = False
 
-    # load mesh to meter
+    # load mesh and convert mm -> m BEFORE computing re-center transform
     mesh = trimesh.load_mesh(args.cad_path)
 
-    # re-center objects at the origin
+    diameter = get_obj_diameter(args.cad_path)
+    if not is_hot3d and diameter > 10.0:  # object is in mm
+        mesh.apply_scale(0.001)
+
+    # re-center objects at the origin (in meter units after scaling)
     re_center_transform = np.eye(4)
     re_center_transform[:3, 3] = -mesh.bounding_box.centroid
     print(f"Object center at {mesh.bounding_box.centroid}")
-
-    diameter = get_obj_diameter(args.cad_path)
-    if not is_hot3d and diameter > 100: # object is in mm
-        mesh.apply_scale(0.001)
 
     if is_tless:
         # setting uniform colors for mesh
@@ -118,6 +119,7 @@ if __name__ == "__main__":
             ## obj_000023 is skipped as its already in meters.
             geometry = mesh.primitives[0].positions
             mesh.primitives[0].positions = geometry * 0.001
+            re_center_transform[:3, 3] *= 0.001
     else:
         mesh = pyrender.Mesh.from_trimesh(as_mesh(mesh))
     os.makedirs(args.output_dir, exist_ok=True)
@@ -126,7 +128,7 @@ if __name__ == "__main__":
         mesh=mesh,
         obj_poses=poses,
         intrinsic=intrinsic,
-        img_size=(480, 640),
+        img_size=img_size,
         light_itensity=args.light_itensity,
         re_center_transform=re_center_transform,
     )

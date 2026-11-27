@@ -94,6 +94,8 @@ class Detections:
             self.boxes = self.boxes.long()
 
     def remove_very_small_detections(self, config):
+        if len(self.boxes) == 0:
+            return
         img_area = self.masks.shape[1] * self.masks.shape[2]
         box_areas = box_area(self.boxes) / img_area
         mask_areas = self.masks.sum(dim=(1, 2)) / img_area
@@ -105,6 +107,8 @@ class Detections:
             setattr(self, key, getattr(self, key)[keep_idxs])
 
     def apply_nms_per_object_id(self, nms_thresh=0.5):
+        if len(self.boxes) == 0:
+            return
         keep_idxs = BatchedData(None)
         all_indexes = torch.arange(len(self.object_ids), device=self.boxes.device)
         for object_id in torch.unique(self.object_ids):
@@ -115,10 +119,14 @@ class Detections:
             )
             keep_idxs.cat(idx_object_id[keep_idx])
         keep_idxs = keep_idxs.data
+        if isinstance(keep_idxs, list) and len(keep_idxs) == 0:
+            keep_idxs = torch.zeros((0,), dtype=torch.long, device=self.boxes.device)
         for key in self.keys:
             setattr(self, key, getattr(self, key)[keep_idxs])
 
     def apply_nms(self, nms_thresh=0.5):
+        if len(self.boxes) == 0:
+            return
         keep_idx = torchvision.ops.nms(
             self.boxes.float(), self.scores.float(), nms_thresh
         )
@@ -127,7 +135,8 @@ class Detections:
 
     def add_attribute(self, key, value):
         setattr(self, key, value)
-        self.keys.append(key)
+        if key not in self.keys:
+            self.keys.append(key)
 
     def __len__(self):
         return len(self.boxes)
@@ -177,19 +186,20 @@ class Detections:
             return results
 
     def load_from_file(self, file_path):
-        data = np.load(file_path)
-        boxes = xywh_to_xyxy(np.array(data["bbox"]))
-        output = {
-            "object_ids": data["category_id"] - 1,
-            "bbox": boxes,
-            "scores": data["score"],
-        }
-        if "segmentation" in data.keys():
-            output["masks"] = data["segmentation"]
-        if "score_distribution" in data.keys():
-            output["score_distribution"] = data["score_distribution"]
+        with np.load(file_path) as data:
+            raw_bbox = np.array(data["bbox"])
+            boxes = xywh_to_xyxy(raw_bbox) if len(raw_bbox) > 0 else np.zeros((0, 4), dtype=np.float32)
+            output = {
+                "object_ids": np.array(data["category_id"]) - 1,
+                "boxes": boxes,
+                "scores": np.array(data["score"]),
+            }
+            if "segmentation" in data.files:
+                output["masks"] = np.array(data["segmentation"])
+            if "score_distribution" in data.files:
+                output["score_distribution"] = np.array(data["score_distribution"])
         logging.info(f"Loaded {file_path}")
-        return data
+        return output
 
     def filter(self, idxs):
         for key in self.keys:
@@ -204,27 +214,27 @@ class Detections:
 
 def convert_npz_to_json(idx, list_npz_paths, save_segmentation_results=True):
     npz_path = list_npz_paths[idx]
-    detections = np.load(npz_path)
     results = []
     results_with_score_distribution = []
-    for idx_det in range(len(detections["bbox"])):
-        result = {
-            "scene_id": int(detections["scene_id"]),
-            "image_id": int(detections["image_id"]),
-            "category_id": int(detections["category_id"][idx_det]),
-            "bbox": detections["bbox"][idx_det].tolist(),
-            "score": float(detections["score"][idx_det]),
-            "time": float(detections["time"]),
-        }
-        if save_segmentation_results:
-            if "segmentation" in detections.keys():
-                result["segmentation"] = mask_to_rle(
-                    force_binary_mask(detections["segmentation"][idx_det])
-                )
-        results.append(result)
+    with np.load(npz_path) as detections:
+        for idx_det in range(len(detections["bbox"])):
+            result = {
+                "scene_id": int(detections["scene_id"]),
+                "image_id": int(detections["image_id"]),
+                "category_id": int(detections["category_id"][idx_det]),
+                "bbox": detections["bbox"][idx_det].tolist(),
+                "score": float(detections["score"][idx_det]),
+                "time": float(detections["time"]),
+            }
+            if save_segmentation_results:
+                if "segmentation" in detections.files:
+                    result["segmentation"] = mask_to_rle(
+                        force_binary_mask(detections["segmentation"][idx_det])
+                    )
+            results.append(result)
 
-        if "score_distribution" in detections.keys():
-            result_with_score_distribution = result.copy()
-            result_with_score_distribution["score_distribution"] = detections["score_distribution"][idx_det].tolist()
-            results_with_score_distribution.append(result_with_score_distribution)
+            if "score_distribution" in detections.files:
+                result_with_score_distribution = result.copy()
+                result_with_score_distribution["score_distribution"] = detections["score_distribution"][idx_det].tolist()
+                results_with_score_distribution.append(result_with_score_distribution)
     return results, results_with_score_distribution

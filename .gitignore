@@ -57,7 +57,7 @@ Thumbs.db
 # SAM2 与 DINOv3 相对上游没有源码改动，不入库，请按 README 里的 commit 克隆到对应位置：
 /cnosv2/sam2_repo/
 /cnosv2/dinov3_repo/
-# cnosv2/sam2 是 sam2_repo/sam2 的副本（pip install -e sam2_repo 后 import 直接解析到 sam2_repo）
+# 禁止在 cnosv2/sam2 下放旧副本遮蔽 editable 安装的 cnosv2/sam2_repo/sam2
 /cnosv2/sam2/
 # cnosv2 自带的上游 .git（本仓库以普通目录方式包含 cnosv2 的源码）
 /cnosv2/.git/

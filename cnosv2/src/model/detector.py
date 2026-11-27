@@ -85,18 +85,28 @@ class CNOS(pl.LightningModule):
         )
 
     def move_to_device(self):
-        self.descriptor_model.model = self.descriptor_model.model.to(self.device)
+        self.descriptor_model.model = self.descriptor_model.model.to(self.device).eval()
         self.descriptor_model.model.device = self.device
         # if there is predictor in the model, move it to device
         if hasattr(self.segmentor_model, "predictor"):
             self.segmentor_model.predictor.model = (
-                self.segmentor_model.predictor.model.to(self.device)
+                self.segmentor_model.predictor.model.to(self.device).eval()
             )
         else:
             self.segmentor_model.model.setup_model(device=self.device, verbose=True)
+            self.segmentor_model.current_device = self.device
         logging.info(f"Moving models to {self.device} done!")
 
     def find_matched_proposals(self, proposal_decriptors):
+        if len(proposal_decriptors) == 0:
+            device = proposal_decriptors.device
+            n_obj = self.ref_data["descriptors"].shape[0]
+            return (
+                torch.zeros((0,), dtype=torch.long, device=device),
+                torch.zeros((0,), dtype=torch.long, device=device),
+                torch.zeros((0,), dtype=torch.float32, device=device),
+                torch.zeros((0, n_obj), dtype=torch.float32, device=device),
+            )
         # compute matching scores for each proposals
         scores = self.matching_config.metric(
             proposal_decriptors, self.ref_data["descriptors"]
@@ -110,7 +120,8 @@ class CNOS(pl.LightningModule):
         elif self.matching_config.aggregation_function == "max":
             score_per_proposal_and_object = torch.max(scores, dim=-1)[0]
         elif self.matching_config.aggregation_function == "avg_5":
-            score_per_proposal_and_object = torch.topk(scores, k=5, dim=-1)[0]
+            k_tpl = min(5, scores.shape[-1])
+            score_per_proposal_and_object = torch.topk(scores, k=k_tpl, dim=-1)[0]
             score_per_proposal_and_object = torch.mean(
                 score_per_proposal_and_object, dim=-1
             )

@@ -2,6 +2,7 @@ from omegaconf import DictConfig, OmegaConf
 import logging
 import os
 import os.path as osp
+import subprocess
 import hydra
 
 # set level logging
@@ -12,17 +13,28 @@ def run_download(config: DictConfig) -> None:
     local_dir = os.path.join(config.data.root_dir, config.dataset_name)
     logging.info(f"Saving dataset to {local_dir}")
 
-    download_cmd = f"huggingface-cli download bop-benchmark/{config.dataset_name} --exclude *train_pbr* --local-dir {config.data.root_dir}/{config.dataset_name} --repo-type=dataset"
-    logging.info(f"Running {download_cmd}")
-    os.system(download_cmd)
+    download_cmd = [
+        "huggingface-cli",
+        "download",
+        f"bop-benchmark/{config.dataset_name}",
+        "--exclude",
+        "*train_pbr*",
+        "--local-dir",
+        local_dir,
+        "--repo-type=dataset",
+    ]
+    logging.info(f"Running {' '.join(download_cmd)}")
+    subprocess.run(download_cmd, check=True)
     logging.info(f"Dataset downloaded to {local_dir}")
 
-    # unzip the dataset
-    os.system(f"export LOCAL_DIR={config.data.root_dir}")
-    os.system(f"export NAME={config.dataset_name}")
-    unzip_cmd = "bash src/scripts/extract_bop.sh"
-    logging.info(f"Running {unzip_cmd}")
-    os.system(unzip_cmd)
+    # unzip the dataset with env propagated cleanly to child shell
+    env = os.environ.copy()
+    env["LOCAL_DIR"] = str(config.data.root_dir)
+    env["NAME"] = str(config.dataset_name)
+    script_path = osp.join(osp.dirname(osp.realpath(__file__)), "extract_bop.sh")
+    unzip_cmd = ["bash", script_path]
+    logging.info(f"Running {' '.join(unzip_cmd)}")
+    subprocess.run(unzip_cmd, env=env, check=True)
     logging.info("Dataset extracted")
 
 

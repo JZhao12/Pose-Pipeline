@@ -32,6 +32,7 @@ class CustomDINOv2(pl.LightningModule):
         super().__init__()
         self.model_name = model_name
         self.model = model
+        self.model.eval()
         self.token_name = token_name
         self.chunk_size = chunk_size
         self.patch_size = patch_size
@@ -60,6 +61,12 @@ class CustomDINOv2(pl.LightningModule):
         3. Resize each proposals to predefined longest image size
         """
         num_proposals = len(masks)
+        if num_proposals == 0:
+            return torch.zeros(
+                (0, 3, self.proposal_size, self.proposal_size),
+                dtype=torch.float32,
+                device=masks.device,
+            )
         rgb = self.rgb_normalize(image_np).to(masks.device).float()
         rgbs = rgb.unsqueeze(0).repeat(num_proposals, 1, 1, 1)
         masked_rgbs = rgbs * masks.unsqueeze(1)
@@ -71,6 +78,9 @@ class CustomDINOv2(pl.LightningModule):
     @torch.no_grad()
     def compute_features(self, images, token_name):
         if token_name == "x_norm_clstoken":
+            if images.shape[0] == 0:
+                embed_dim = descriptor_size.get(self.model_name, getattr(self.model, "embed_dim", 1024))
+                return torch.zeros((0, embed_dim), dtype=images.dtype, device=images.device)
             if images.shape[0] > self.chunk_size:
                 features = self.forward_by_chunk(images)
             else:
@@ -81,6 +91,9 @@ class CustomDINOv2(pl.LightningModule):
 
     @torch.no_grad()
     def forward_by_chunk(self, processed_rgbs):
+        if processed_rgbs.shape[0] == 0:
+            embed_dim = descriptor_size.get(self.model_name, getattr(self.model, "embed_dim", 1024))
+            return torch.zeros((0, embed_dim), dtype=processed_rgbs.dtype, device=processed_rgbs.device)
         batch_rgbs = BatchedData(batch_size=self.chunk_size, data=processed_rgbs)
         del processed_rgbs  # free memory
         features = BatchedData(batch_size=self.chunk_size)

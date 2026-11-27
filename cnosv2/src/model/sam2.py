@@ -20,9 +20,26 @@ def load_sam2(model_cfg: str, checkpoint_path: str, device: str = "cuda", apply_
       model_cfg  = "configs/sam2.1/sam2.1_hiera_l.yaml"
       model = build_sam2(model_cfg, checkpoint)
     """
+    if str(device).startswith("cuda") and not torch.cuda.is_available():
+        logging.warning("CUDA 不可用，SAM2 自动回退至 CPU")
+        device = "cpu"
     logging.info(f"Loading SAM2: cfg={model_cfg}, ckpt={checkpoint_path}, device={device}")
-    # build_sam2 signature: build_sam2(config_file, ckpt_path, device=..., apply_postprocessing=...)  :contentReference[oaicite:5]{index=5}
-    model = build_sam2(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
+    # 若调用方已初始化 GlobalHydra（如 @hydra.main / initialize_config_dir），临时切换至 pkg://sam2 再完整恢复
+    from hydra import initialize_config_module
+    from hydra.core.global_hydra import GlobalHydra
+    gh = GlobalHydra.instance()
+    if gh.is_initialized():
+        prev_hydra = gh.hydra
+        gh.clear()
+        try:
+            with initialize_config_module("sam2", version_base="1.2"):
+                model = build_sam2(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
+        finally:
+            gh.clear()
+            gh.initialize(prev_hydra)
+    else:
+        with initialize_config_module("sam2", version_base="1.2"):
+            model = build_sam2(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
     return model
 
 
@@ -87,6 +104,11 @@ class CustomSam2AutomaticMaskGenerator(SAM2AutomaticMaskGenerator):
 
     def postprocess_resize(self, detections: Dict[str, torch.Tensor], orig_size) -> Dict[str, torch.Tensor]:
         orig_h, orig_w = orig_size
+        if detections["masks"].shape[0] == 0:
+            detections["masks"] = torch.zeros(
+                (0, orig_h, orig_w), dtype=torch.bool, device=detections["masks"].device
+            )
+            return detections
         masks = detections["masks"].unsqueeze(1).float()  # [N,1,h,w]
         masks = F.interpolate(masks, size=(orig_h, orig_w), mode="bilinear", align_corners=False)[:, 0]
         detections["masks"] = masks > 0.5

@@ -20,11 +20,12 @@ class CustomDINOv3(pl.LightningModule):
         image_size,
         chunk_size,
         descriptor_width_size,
-        patch_size=14,
+        patch_size=16,
     ):
         super().__init__()
         self.model_name = model_name
         self.model = model
+        self.model.eval()
         self.token_name = token_name
         self.chunk_size = chunk_size
         self.patch_size = patch_size
@@ -48,11 +49,17 @@ class CustomDINOv3(pl.LightningModule):
 
     def process_rgb_proposals(self, image_np, masks, boxes):
         """
-        1. Normalize image with DINOv3 transfom
+        1. Normalize image with DINOv3 transform
         2. Mask and crop each proposals
         3. Resize each proposals to predefined longest image size
         """
         num_proposals = len(masks)
+        if num_proposals == 0:
+            return torch.zeros(
+                (0, 3, self.proposal_size, self.proposal_size),
+                dtype=torch.float32,
+                device=masks.device,
+            )
         rgb = self.rgb_normalize(image_np).to(masks.device).float()
         rgbs = rgb.unsqueeze(0).repeat(num_proposals, 1, 1, 1)
         masked_rgbs = rgbs * masks.unsqueeze(1)
@@ -61,31 +68,21 @@ class CustomDINOv3(pl.LightningModule):
         )  # [N, 3, target_size, target_size]
         return processed_masked_rgbs
 
-    # @torch.no_grad()
-    # def compute_features(self, images, token_name):
-    #     if token_name == "x_norm_clstoken":
-    #         if images.shape[0] > self.chunk_size:
-    #             features = self.forward_by_chunk(images)
-    #         else:
-    #             features = self.model(images)
-    #     else:  # get both features
-    #         raise NotImplementedError
-    #     return features
-
     @torch.no_grad()
     def compute_features(self, images, token_name):
-        """
-        For DINOv3: model(images) returns a dict, e.g. contains 'x_norm_clstoken'. :contentReference[oaicite:2]{index=2}
-        """
+        """Compute CLS token features (supports both dict and Tensor model outputs)."""
         if token_name != "x_norm_clstoken":
             raise NotImplementedError("Only x_norm_clstoken is supported currently.")
+
+        if images.shape[0] == 0:
+            embed_dim = getattr(self.model, "embed_dim", getattr(self.model, "num_features", 1024))
+            return torch.zeros((0, embed_dim), dtype=images.dtype, device=images.device)
 
         if images.shape[0] > self.chunk_size:
             return self.forward_by_chunk(images)
 
         out = self.model(images)
 
-        # DINOv3 returns a dict; DINOv2 returns a Tensor. :contentReference[oaicite:3]{index=3}
         if isinstance(out, dict):
             if token_name not in out:
                 raise KeyError(f"Token '{token_name}' not found in model output keys: {list(out.keys())}")
@@ -95,6 +92,9 @@ class CustomDINOv3(pl.LightningModule):
 
     @torch.no_grad()
     def forward_by_chunk(self, processed_rgbs):
+        if processed_rgbs.shape[0] == 0:
+            embed_dim = getattr(self.model, "embed_dim", getattr(self.model, "num_features", 1024))
+            return torch.zeros((0, embed_dim), dtype=processed_rgbs.dtype, device=processed_rgbs.device)
         batch_rgbs = BatchedData(batch_size=self.chunk_size, data=processed_rgbs)
         del processed_rgbs  # free memory
         features = BatchedData(batch_size=self.chunk_size)

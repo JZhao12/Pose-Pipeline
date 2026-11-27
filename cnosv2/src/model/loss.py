@@ -27,18 +27,21 @@ class PairwiseSimilarity(nn.Module):
     def forward(self, query, reference):
         N_query = query.shape[0]
         N_objects, N_templates = reference.shape[0], reference.shape[1]
-        references = reference.clone().unsqueeze(0).repeat(N_query, 1, 1, 1)
-        queries = query.clone().unsqueeze(1).repeat(1, N_templates, 1)
-        queries = F.normalize(queries, dim=-1)
-        references = F.normalize(references, dim=-1)
+        if N_query == 0:
+            return torch.zeros(
+                (0, N_objects, N_templates),
+                dtype=query.dtype,
+                device=query.device,
+            )
+        queries = F.normalize(query, dim=-1)
+        references = F.normalize(reference, dim=-1)
 
-        similarity = BatchedData(batch_size=None)
-        for idx_obj in range(N_objects):
-            sim = F.cosine_similarity(
-                queries, references[:, idx_obj], dim=-1
-            )  # N_query x N_templates
-            similarity.append(sim)
-        similarity.stack()
-        similarity = similarity.data
-        similarity = similarity.permute(1, 0, 2)  # N_query x N_objects x N_templates
+        if self.chunk_size is not None and N_query > self.chunk_size:
+            chunks = []
+            for start in range(0, N_query, self.chunk_size):
+                q_chunk = queries[start : start + self.chunk_size]
+                chunks.append(torch.einsum("qd,otd->qot", q_chunk, references))
+            similarity = torch.cat(chunks, dim=0)
+        else:
+            similarity = torch.einsum("qd,otd->qot", queries, references)
         return similarity.clamp(min=0.0, max=1.0)

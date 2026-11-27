@@ -19,8 +19,8 @@ def get_bbox_from_mesh(mesh):
 
 def get_obj_diameter(mesh_path):
     mesh = load_mesh(mesh_path)
-    extents = mesh.extents * 2
-    return np.linalg.norm(extents)
+    extents = mesh.extents
+    return float(np.linalg.norm(extents))
 
 
 def as_mesh(scene_or_mesh):

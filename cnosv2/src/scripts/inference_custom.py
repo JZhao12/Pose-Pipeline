@@ -37,7 +37,7 @@ inv_rgb_transform = T.Compose(
         ]
     )
 
-def visualize(rgb, detections, save_path="./tmp/tmp.png"):
+def visualize(rgb, detections, save_path=None):
     """detections: 按分数降序的 dict 列表。返回 (原图|叠加图 拼接, 最高分检测的 0/255 mask)。"""
     img = rgb.copy()
     gray = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2GRAY)
@@ -52,25 +52,27 @@ def visualize(rgb, detections, save_path="./tmp/tmp.png"):
             best_mask = mask
         edge = canny(mask)
         edge = binary_dilation(edge, np.ones((2, 2)))
-        temp_id = det["category_id"] - 1
+        temp_id = max(0, min(det["category_id"] - 1, len(colors) - 1))
         r = int(255*colors[temp_id][0]); g = int(255*colors[temp_id][1]); b = int(255*colors[temp_id][2])
         img[mask, 0] = alpha*r + (1 - alpha)*img[mask, 0]
         img[mask, 1] = alpha*g + (1 - alpha)*img[mask, 1]
         img[mask, 2] = alpha*b + (1 - alpha)*img[mask, 2]
         img[edge, :] = 255
 
-    img = Image.fromarray(np.uint8(img))
-    img.save(save_path)
-    prediction = Image.open(save_path)
+    prediction = Image.fromarray(np.uint8(img))
+    if save_path is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
+        prediction.save(save_path)
     mask_pil = Image.fromarray((best_mask.astype(np.uint8) * 255), mode="L")
 
-    img = np.array(img)
-    concat = Image.new('RGB', (img.shape[1] + prediction.size[0], img.shape[0]))
+    concat = Image.new('RGB', (rgb.size[0] + prediction.size[0], rgb.size[1]))
     concat.paste(rgb, (0, 0))
-    concat.paste(prediction, (img.shape[1], 0))
+    concat.paste(prediction, (rgb.size[0], 0))
     return concat, mask_pil
         
 def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshold, stability_score_thresh):
+    if int(num_max_dets) < 1:
+        raise ValueError(f"num_max_dets 必须 >= 1，收到 {num_max_dets}")
     with initialize(version_base=None, config_path="../../configs"):
         cfg = compose(config_name='run_inference.yaml')
     cfg_segmentor = cfg.model.segmentor_model
@@ -89,15 +91,15 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
     print("token_name:", getattr(desc, "token_name", None))
     print("patch_size:", getattr(desc, "patch_size", None))
     print("hub model type:", type(desc.model))
-    print("hub model repr:", desc.model)
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.descriptor_model.model = model.descriptor_model.model.to(device)
+    model.descriptor_model = model.descriptor_model.to(device).eval()
+    model.descriptor_model.model = model.descriptor_model.model.to(device).eval()
     model.descriptor_model.model.device = device
     # if there is predictor in the model, move it to device
     if hasattr(model.segmentor_model, "predictor"):
         model.segmentor_model.predictor.model = (
-            model.segmentor_model.predictor.model.to(device)
+            model.segmentor_model.predictor.model.to(device).eval()
         )
     else:
         model.segmentor_model.model.setup_model(device=device, verbose=True)
@@ -116,8 +118,13 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
             logging.warning(f"模板 {path} 是空图，跳过")
             continue
         boxes.append(bbox)
-        image = torch.from_numpy(np.array(image.convert("RGB")) / 255).float()
-        templates.append(image)
+        if image.mode in ("RGBA", "LA"):
+            rgba = np.array(image.convert("RGBA"), dtype=np.float32)
+            alpha_ch = rgba[..., 3:4] / 255.0
+            rgb_np = (rgba[..., :3] * alpha_ch) / 255.0
+        else:
+            rgb_np = np.array(image.convert("RGB"), dtype=np.float32) / 255.0
+        templates.append(torch.from_numpy(rgb_np).float())
     if not templates:
         raise RuntimeError(f"{template_dir} 下所有模板都是空图，渲染可能失败")
     templates = torch.stack(templates).permute(0, 3, 1, 2)
@@ -129,10 +136,14 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
         }
     )
     proposal_processor = CropResizePad(processing_config.image_size)
-    templates = proposal_processor(images=templates, boxes=boxes).cuda()
+    templates = proposal_processor(images=templates, boxes=boxes).to(device)
+    os.makedirs(f"{template_dir}/cnos_results", exist_ok=True)
     save_image(templates, f"{template_dir}/cnos_results/templates.png", nrow=7)
+    # 与查询分支 CustomDINOv3.rgb_normalize 保持一致的 ImageNet 归一化
+    imagenet_norm = T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
+    templates_norm = imagenet_norm(templates)
     ref_feats = model.descriptor_model.compute_features(
-                    templates, token_name="x_norm_clstoken"
+                    templates_norm, token_name="x_norm_clstoken"
                 )
     logging.info(f"Ref feats: {ref_feats.shape}")
     
@@ -140,23 +151,29 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
     rgb = Image.open(rgb_path).convert("RGB")
     detections = model.segmentor_model.generate_masks(np.array(rgb))
     detections = Detections(detections)
+    if len(detections) == 0:
+        raise RuntimeError(
+            f"分割器未在 {rgb_path} 生成任何有效提案；尝试降低 --stability_score_thresh"
+        )
     decriptors = model.descriptor_model.forward(np.array(rgb), detections)
     
     # get scores per proposal
     scores = metric(decriptors[:, None, :], ref_feats[None, :, :])
-    score_per_detection = torch.topk(scores, k=5, dim=-1)[0]
+    k_tpl = min(5, ref_feats.shape[0])
+    score_per_detection = torch.topk(scores, k=k_tpl, dim=-1)[0]
     score_per_detection = torch.mean(
         score_per_detection, dim=-1
     )
     
     # get top-k detections
-    scores, index = torch.topk(score_per_detection, k=num_max_dets, dim=-1)
+    k_det = min(int(num_max_dets), len(score_per_detection))
+    scores, index = torch.topk(score_per_detection, k=k_det, dim=-1)
     detections.filter(index)
     
-    # keep only detections with score > conf_threshold
-    detections.filter(scores>conf_threshold)
+    # 先挂载 scores 与 object_ids 再按阈值过滤，避免字段长度错位
     detections.add_attribute("scores", scores)
-    detections.add_attribute("object_ids", torch.zeros_like(scores))
+    detections.add_attribute("object_ids", torch.zeros_like(scores, dtype=torch.long))
+    detections.filter(scores > conf_threshold)
         
     detections.to_numpy()
     save_path = f"{template_dir}/cnos_results/detection"
@@ -168,7 +185,7 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
             f"尝试降低 --conf_threshold 或 --stability_score_thresh")
     detections = sorted(detections, key=lambda d: d["score"], reverse=True)
     save_json_bop23(save_path+".json", detections)
-    vis_img, mask_img = visualize(rgb, detections)
+    vis_img, mask_img = visualize(rgb, detections, save_path=f"{template_dir}/cnos_results/overlay.png")
     vis_img.save(f"{template_dir}/cnos_results/vis.png")
 
     os.makedirs(os.path.dirname(os.path.abspath(mask_path)), exist_ok=True)
@@ -177,12 +194,12 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
     
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--template_dir", nargs="?", help="Path to root directory of the template")
-    parser.add_argument("--rgb_path", nargs="?", help="Path to RGB image")
-    parser.add_argument("--mask_path", nargs="?", help="Path to write the 0/255 mask PNG of the best detection")
-    parser.add_argument("--num_max_dets", nargs="?", default=1, type=int, help="Number of max detections")
-    parser.add_argument("--conf_threshold", "--confg_threshold", dest="conf_threshold", nargs="?", default=0.5, type=float, help="Confidence threshold")
-    parser.add_argument("--stability_score_thresh", nargs="?", default=0.97, type=float, help="stability_score_thresh of SAM")
+    parser.add_argument("--template_dir", required=True, help="Path to root directory of the template")
+    parser.add_argument("--rgb_path", required=True, help="Path to RGB image")
+    parser.add_argument("--mask_path", required=True, help="Path to write the 0/255 mask PNG of the best detection")
+    parser.add_argument("--num_max_dets", default=1, type=int, help="Number of max detections")
+    parser.add_argument("--conf_threshold", "--confg_threshold", dest="conf_threshold", default=0.5, type=float, help="Confidence threshold")
+    parser.add_argument("--stability_score_thresh", default=0.97, type=float, help="stability_score_thresh of SAM")
     args = parser.parse_args()
 
     os.makedirs(f"{args.template_dir}/cnos_results", exist_ok=True)
