@@ -11,6 +11,7 @@ import logging
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
+from typing import Any
 
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 foundationpose_path = os.path.join(src_path, "FoundationPose")
@@ -28,9 +29,9 @@ import trimesh
 from VOT import Cutie
 from multi_tracker import ObjectTrack
 from utils.pose_utils import (
-    LOST_BBOX,
+    LOST_BBOX, is_valid_bbox, mask_to_bbox,
     read_depth_m, read_mask, check_sequence_dir, validate_tracking_params,
-    configure_determinism,
+    configure_determinism, load_offline_symmetry,
 )
 
 
@@ -42,6 +43,8 @@ def pose_track(
         kf_measurement_noise_scale: float,
         show_vis: bool = True,
         seed: int = 0,
+        symmetry_file: str | None = None,
+        redetector: Any | None = None,
 ):
     validate_tracking_params(est_refine_iter, track_refine_iter, kf_measurement_noise_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
@@ -49,6 +52,7 @@ def pose_track(
         show_vis = False
     check_sequence_dir(video_dir)
     configure_determinism(seed)
+    symmetry_tfs, continuous_axes = load_offline_symmetry(video_dir, symmetry_file=symmetry_file)
     from FoundationPose.datareader import YcbineoatReader
     reader = YcbineoatReader(video_dir=video_dir, shorter_side=None, zfar=np.inf)
     cam_K = reader.K
@@ -81,10 +85,22 @@ def pose_track(
         glctx=glctx,
         kf_scale=kf_measurement_noise_scale,
         debug_dir=results_dir,
+        symmetry_tfs=symmetry_tfs,
+        continuous_axes=continuous_axes,
     )
     logging.info("Estimator initialization done")
 
     tracker_2D = Cutie()
+    meshes_by_id = {1: mesh}
+    redetector_inst = redetector
+    miss_streak = 0
+
+    def _get_redetector():
+        nonlocal redetector_inst
+        if redetector_inst is None:
+            import redetector as _redetector
+            redetector_inst = _redetector.CnosReDetector()
+        return redetector_inst
 
     pose_seq = np.full((total_frames, 4, 4), np.nan, dtype=np.float64)
     bbox_seq = np.tile(np.array(LOST_BBOX, dtype=np.int64), (total_frames, 1))
@@ -107,10 +123,28 @@ def pose_track(
                     mask_visualization_path=mask_vis_file, bbox_visualization_path=bbox_vis_file,
                 )
             else:
-                bbox_2d = tracker_2D.track(
+                bbox_2d, obj_mask = tracker_2D.track_with_mask(
                     color, mask_visualization_path=mask_vis_file, bbox_visualization_path=bbox_vis_file,
                 )
-                pose = track.track(color, depth, cam_K, bbox_2d, track_refine_iter, frame_id)
+                pose = track.track(
+                    color, depth, cam_K, bbox_2d, track_refine_iter, frame_id,
+                    obj_mask=obj_mask, est_refine_iter=est_refine_iter,
+                )
+                if pose is not None:
+                    miss_streak = 0
+                elif not is_valid_bbox(bbox_2d) or not np.any(obj_mask) or track.fail_count >= 2:
+                    should_detect = (miss_streak < 10) or (miss_streak % 5 == 0)
+                    miss_streak += 1
+                    if should_detect:
+                        det_masks = _get_redetector().detect(color, [1], meshes_by_id, cam_K=cam_K)
+                        det_mask = det_masks.get(1)
+                        if det_mask is not None and np.any(det_mask):
+                            det_bin = np.asarray(det_mask) > 0
+                            pose = track.reregister(color, depth, cam_K, det_bin, est_refine_iter)
+                            if pose is not None:
+                                tracker_2D.reinitialize_object(color, obj_id=1, mask=det_bin)
+                                bbox_2d = mask_to_bbox(det_bin)
+                                miss_streak = 0
 
             bbox_seq[i] = np.asarray(bbox_2d, dtype=np.int64)
             vis_color = color
@@ -146,12 +180,24 @@ if __name__ == "__main__":
     parser.add_argument("--kf_scale", type=float, default=0.05, help="kalman filter noise scale")
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="random seed for deterministic registration and tracking")
+    parser.add_argument(
+        "--symmetry_file",
+        type=str,
+        default=None,
+        help="optional symmetry JSON path (defaults to offline/<testcase>/symmetry.json)",
+    )
 
     args = parser.parse_args()
     configure_determinism(args.seed)
 
     video_dir = os.path.join(src_path, "offline", args.testcase)
     results_dir = os.path.join(src_path, "results", args.testcase)
+    sym_file = args.symmetry_file
+    if sym_file is not None and sym_file.strip():
+        if not os.path.isabs(sym_file) and not os.path.exists(sym_file):
+            cand = os.path.join(src_path, sym_file)
+            if os.path.exists(cand):
+                sym_file = cand
 
     pose_track(
         video_dir=video_dir,
@@ -161,6 +207,7 @@ if __name__ == "__main__":
         kf_measurement_noise_scale=args.kf_scale,
         show_vis=not args.no_vis,
         seed=args.seed,
+        symmetry_file=sym_file,
     )
 
     torch.cuda.empty_cache()

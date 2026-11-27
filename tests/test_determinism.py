@@ -282,27 +282,39 @@ def test_runner_entrypoints_backward_compat_and_env_setup():
     import run_bop_multi
 
     sig_off = inspect.signature(run_offline.pose_track)
-    assert list(sig_off.parameters.keys()) == [
+    off_params = list(sig_off.parameters.keys())
+    expected_off = [
         "video_dir", "results_dir", "est_refine_iter",
         "track_refine_iter", "kf_measurement_noise_scale", "show_vis", "seed",
     ]
+    assert off_params[:len(expected_off)] == expected_off
+    for extra_name in off_params[len(expected_off):]:
+        assert sig_off.parameters[extra_name].default is not inspect.Parameter.empty
     assert sig_off.parameters["show_vis"].default is True
     assert sig_off.parameters["seed"].default == 0
 
     sig_multi = inspect.signature(run_offline_multi.pose_track)
-    assert list(sig_multi.parameters.keys()) == [
+    multi_params = list(sig_multi.parameters.keys())
+    expected_multi = [
         "testcases", "est_refine_iter", "track_refine_iter",
         "kf_scale", "show_vis", "seed",
     ]
+    assert multi_params[:len(expected_multi)] == expected_multi
+    for extra_name in multi_params[len(expected_multi):]:
+        assert sig_multi.parameters[extra_name].default is not inspect.Parameter.empty
     assert sig_multi.parameters["show_vis"].default is True
     assert sig_multi.parameters["seed"].default == 0
 
     sig_bop = inspect.signature(run_bop_multi.pose_track)
-    assert list(sig_bop.parameters.keys()) == [
+    bop_params = list(sig_bop.parameters.keys())
+    expected_bop = [
         "dataset_root", "scene_name", "results_dir", "obj_ids", "max_frames",
         "mask_source", "est_refine_iter", "track_refine_iter",
         "kf_scale", "show_vis", "split", "seed",
     ]
+    assert bop_params[:len(expected_bop)] == expected_bop
+    for extra_name in bop_params[len(expected_bop):]:
+        assert sig_bop.parameters[extra_name].default is not inspect.Parameter.empty
     assert sig_bop.parameters["split"].default == "test"
     assert sig_bop.parameters["seed"].default == 0
 

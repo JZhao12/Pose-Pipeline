@@ -2,7 +2,7 @@ import os
 import sys
 import torch
 import numpy as np
-from typing import List, Dict
+from typing import List, Dict, Tuple
 import cv2
 from torchvision.transforms.functional import to_tensor
 
@@ -87,6 +87,12 @@ class Cutie(Tracker_2D):
                 f"shape={getattr(frame, 'shape', None)}, dtype={getattr(frame, 'dtype', None)}"
             )
 
+    def _get_device(self) -> torch.device:
+        try:
+            return next(self.cutie.parameters()).device
+        except (AttributeError, StopIteration):
+            return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     def initialize(
             self, 
             init_frame: np.ndarray,
@@ -107,10 +113,11 @@ class Cutie(Tracker_2D):
             raise ValueError("Cutie.initialize 收到全零首帧 mask，缺少有效前景目标")
 
         self.reset()
+        device = self._get_device()
 
         with torch.no_grad():
-            init_frame_tensor = to_tensor(init_frame).cuda().float()
-            init_mask_tensor = torch.from_numpy(raw_mask.astype(np.uint8)).cuda()
+            init_frame_tensor = to_tensor(init_frame).to(device=device).float()
+            init_mask_tensor = torch.from_numpy(raw_mask.astype(np.uint8)).to(device=device)
 
             output_prob = self.cutie_processor.step(init_frame_tensor, init_mask_tensor, objects=objects)
 
@@ -133,12 +140,33 @@ class Cutie(Tracker_2D):
     def track_mask(self, frame: np.ndarray) -> np.ndarray:
         """跑一帧 Cutie，返回 H×W uint8 标签图（像素值 = 物体 id，0 为背景）。"""
         self._validate_frame(frame)
+        device = self._get_device()
         with torch.no_grad():
-            frame_tensor = to_tensor(frame).cuda().float()
+            frame_tensor = to_tensor(frame).to(device=device).float()
             output_prob = self.cutie_processor.step(frame_tensor)
             mask = self.cutie_processor.output_prob_to_mask(self._threshold_prob(output_prob, self.cutie_seg_threshold))
             mask_np = mask.cpu().numpy().astype(np.uint8)
         return mask_np
+
+    def track_with_mask(
+            self,
+            frame: np.ndarray,
+            mask_visualization_path: str = None,
+            bbox_visualization_path: str = None,
+    ) -> Tuple[List[int], np.ndarray]:
+        """跑一帧 Cutie，返回 (bbox_xywh, fg_mask_u8) 且保留与 track() 完全一致的可视化逻辑。"""
+        mask_np = self.track_mask(frame)
+        bbox_xywh = self._parse_output(mask_np)
+        fg_mask = (mask_np > 0).astype(np.uint8)
+
+        if mask_visualization_path is not None or bbox_visualization_path is not None:
+            frame_vis = frame.copy()
+            if mask_visualization_path is not None:
+                visualize_mask(frame_vis, fg_mask, mask_visualization_path)
+            if bbox_visualization_path is not None:
+                visualize_bbox(frame_vis, bbox_xywh, bbox_visualization_path)
+
+        return bbox_xywh, fg_mask
 
     def track(
             self, 
@@ -146,17 +174,58 @@ class Cutie(Tracker_2D):
             mask_visualization_path: str = None,
             bbox_visualization_path: str = None,
     ) -> List[int]:
-        mask_np = self.track_mask(frame)
-        bbox_xywh = self._parse_output(mask_np)
-
-        frame = frame.copy()
-
-        if mask_visualization_path is not None:
-            visualize_mask(frame, (mask_np > 0).astype(np.uint8), mask_visualization_path)
-        if bbox_visualization_path is not None:
-            visualize_bbox(frame, bbox_xywh, bbox_visualization_path)
-
+        bbox_xywh, _ = self.track_with_mask(
+            frame,
+            mask_visualization_path=mask_visualization_path,
+            bbox_visualization_path=bbox_visualization_path,
+        )
         return bbox_xywh
+
+    def reinitialize_object(
+            self,
+            frame: np.ndarray,
+            obj_id: int,
+            mask: np.ndarray,
+    ) -> None:
+        """仅重置并重新锚定单个 obj_id 的 Cutie 记忆，不扰动其余兄弟物体。"""
+        self._validate_frame(frame)
+        if isinstance(obj_id, bool) or int(obj_id) < 1 or float(obj_id) != int(obj_id):
+            raise ValueError(f"obj_id 必须为 >= 1 的整数，收到 {obj_id!r}")
+        obj_id = int(obj_id)
+
+        arr = np.asarray(mask)
+        if arr.ndim == 3 and arr.shape[2] == 1:
+            arr = arr[:, :, 0]
+        if arr.ndim != 2 or arr.shape[:2] != frame.shape[:2]:
+            raise ValueError(
+                f"reinitialize_object mask 尺寸 {arr.shape} 与图像尺寸 {frame.shape[:2]} 不一致"
+            )
+        bin_mask = arr > 0
+        if not np.any(bin_mask):
+            raise ValueError(f"reinitialize_object 收到全零 mask（obj_id={obj_id}）")
+
+        if self.cutie_processor is None:
+            self.reset()
+        proc = self.cutie_processor
+
+        if obj_id in proc.object_manager.obj_id_to_obj:
+            if proc.last_mask is not None:
+                keep_channels = [
+                    tmp_id - 1
+                    for tmp_id, obj in sorted(proc.object_manager.tmp_id_to_obj.items())
+                    if obj.id != obj_id
+                ]
+                proc.last_mask = proc.last_mask[:, keep_channels] if keep_channels else None
+            proc.delete_objects([obj_id])
+
+        if hasattr(proc, "memory") and hasattr(proc.memory, "obj_v") and isinstance(proc.memory.obj_v, dict):
+            proc.memory.obj_v.pop(obj_id, None)
+
+        device = self._get_device()
+        with torch.no_grad():
+            frame_tensor = to_tensor(frame).to(device=device).float()
+            mask_tensor = torch.from_numpy(bin_mask.astype(np.int64) * obj_id).to(device=device)
+            proc.step(frame_tensor, mask_tensor, objects=[obj_id])
 
     @staticmethod
     def _threshold_prob(output_prob: torch.Tensor, threshold: float) -> torch.Tensor:

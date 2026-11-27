@@ -11,6 +11,7 @@ import logging
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
+from typing import Any
 
 # 路径配置
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -28,9 +29,9 @@ import trimesh
 
 from VOT import Cutie
 from utils.pose_utils import (
-    LOST_BBOX, mask_to_bbox,
+    LOST_BBOX, is_valid_bbox, mask_to_bbox,
     read_depth_m, read_mask, check_sequence_dir, validate_tracking_params,
-    configure_determinism,
+    configure_determinism, load_offline_symmetry,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr
 from multi_tracker import ObjectTrack
@@ -69,6 +70,8 @@ def pose_track(
         kf_scale: float,
         show_vis: bool = True,
         seed: int = 0,
+        symmetry_files: list[str | None] | None = None,
+        redetector: Any | None = None,
 ):
     validate_tracking_params(est_refine_iter, track_refine_iter, kf_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
@@ -78,6 +81,25 @@ def pose_track(
     # 0. 在加载任何 GPU 模型与创建输出目录前先完成全量输入校验
     offline_root = os.path.join(src_path, "offline")
     testcases, _, depth_scale, _ = _validate_testcases(testcases, offline_root)
+    if symmetry_files is None:
+        resolved_sym_files = [None] * len(testcases)
+    else:
+        if isinstance(symmetry_files, str):
+            raw_list = [s.strip() or None for s in symmetry_files.split(",")]
+        else:
+            raw_list = [
+                (s.strip() or None) if isinstance(s, str) else s
+                for s in symmetry_files
+            ]
+        if len(raw_list) != len(testcases):
+            raise ValueError(
+                f"symmetry_files 数量 ({len(raw_list)}) 必须与 testcases 数量 ({len(testcases)}) 一致"
+            )
+        resolved_sym_files = raw_list
+    sym_configs = [
+        load_offline_symmetry(os.path.join(offline_root, tc), symmetry_file=sf)
+        for tc, sf in zip(testcases, resolved_sym_files)
+    ]
     configure_determinism(seed)
 
     from FoundationPose.datareader import YcbineoatReader
@@ -96,8 +118,9 @@ def pose_track(
 
     # 2. 为每个物体准备独立的 ObjectTrack（Estimator + KF）和结果存储
     tracks, pose_seqs, bbox_seqs, res_dirs = [], [], [], []
+    meshes_by_id = {}
 
-    for tc in testcases:
+    for idx, tc in enumerate(testcases):
         tc_video_dir = os.path.join(offline_root, tc)
         tc_results_dir = os.path.join(src_path, "results", tc)
         os.makedirs(os.path.join(tc_results_dir, "ob_in_cam"), exist_ok=True)
@@ -105,13 +128,26 @@ def pose_track(
 
         # 加载模型（单位米；ObjectTrack 内部会对疑似毫米的 mesh 打 warning）
         mesh = trimesh.load(os.path.join(tc_video_dir, "mesh", "mesh.obj"), force="mesh")
+        meshes_by_id[idx + 1] = mesh
+        sym_tfs, cont_axes = sym_configs[idx]
         tracks.append(ObjectTrack(
             tc, mesh, scorer=scorer, refiner=refiner, glctx=glctx,
             kf_scale=kf_scale, debug_dir=tc_results_dir,
+            symmetry_tfs=sym_tfs, continuous_axes=cont_axes,
         ))
         pose_seqs.append(np.full((total_frames, 4, 4), np.nan))
         bbox_seqs.append(np.tile(np.array(LOST_BBOX, dtype=np.int64), (total_frames, 1)))
         res_dirs.append(tc_results_dir)
+
+    redetector_inst = redetector
+    miss_streaks = [0] * len(tracks)
+
+    def _get_redetector():
+        nonlocal redetector_inst
+        if redetector_inst is None:
+            import redetector as _redetector
+            redetector_inst = _redetector.CnosReDetector()
+        return redetector_inst
 
     # 3. 逐帧追踪
     try:
@@ -144,20 +180,53 @@ def pose_track(
                 all_masks = tracker_2D.track_mask(color)
 
             # --- 3D 估计与 KF 更新阶段 ---
+            poses_frame = [None] * len(tracks)
+            bboxes_frame = [list(LOST_BBOX)] * len(tracks)
+            lost_ids = []
             for idx, tr in enumerate(tracks):
                 obj_id = idx + 1   # 对应 mask 中的像素值
                 obj_mask = all_masks == obj_id
                 # 提取当前物体的 BBox；mask 为空（跟丢）时记为哨兵值
                 bbox_2d = mask_to_bbox(obj_mask)
+                bboxes_frame[idx] = bbox_2d
 
                 if i == 0:
                     # 第一帧：注册位姿（register 失败会抛 RuntimeError）
                     pose = tr.register(color, depth, cam_K, obj_mask, est_refine_iter)
                 else:
-                    pose = tr.track(color, depth, cam_K, bbox_2d, track_refine_iter, frame_id)
+                    pose = tr.track(
+                        color, depth, cam_K, bbox_2d, track_refine_iter, frame_id,
+                        obj_mask=obj_mask, est_refine_iter=est_refine_iter,
+                    )
+                    if pose is not None:
+                        miss_streaks[idx] = 0
+                    elif not is_valid_bbox(bbox_2d) or not np.any(obj_mask) or tr.fail_count >= 2:
+                        should_detect = (miss_streaks[idx] < 10) or (miss_streaks[idx] % 5 == 0)
+                        miss_streaks[idx] += 1
+                        if should_detect:
+                            lost_ids.append(obj_id)
 
-                # --- 保存与可视化 ---
-                bbox_seqs[idx][i] = bbox_2d
+                poses_frame[idx] = pose
+
+            # --- 选择性单帧批量重检测（仅针对丢失目标，不扰动其余正常目标） ---
+            if i > 0 and lost_ids:
+                det_masks = _get_redetector().detect(color, lost_ids, meshes_by_id, cam_K=cam_K)
+                for obj_id in lost_ids:
+                    det_mask = det_masks.get(obj_id)
+                    if det_mask is not None and np.any(det_mask):
+                        det_bin = np.asarray(det_mask) > 0
+                        idx = obj_id - 1
+                        pose_rec = tracks[idx].reregister(color, depth, cam_K, det_bin, est_refine_iter)
+                        if pose_rec is not None:
+                            tracker_2D.reinitialize_object(color, obj_id=obj_id, mask=det_bin)
+                            poses_frame[idx] = pose_rec
+                            bboxes_frame[idx] = mask_to_bbox(det_bin)
+                            miss_streaks[idx] = 0
+
+            # --- 保存与可视化 ---
+            for idx, tr in enumerate(tracks):
+                bbox_seqs[idx][i] = bboxes_frame[idx]
+                pose = poses_frame[idx]
                 if pose is None:
                     continue   # 本物体本帧保持 NaN，不写 txt、不画框，继续处理下一个物体
                 pose_seqs[idx][i] = pose
@@ -196,8 +265,36 @@ if __name__ == "__main__":
     parser.add_argument("--kf_scale", type=float, default=0.05)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="random seed for deterministic registration and tracking")
+    parser.add_argument(
+        "--symmetry_files",
+        type=str,
+        default=None,
+        help="comma separated symmetry JSON paths matching --testcases order (empty entry uses default)",
+    )
     args = parser.parse_args()
     configure_determinism(args.seed)
 
     tc_list = [name.strip() for name in args.testcases.split(',') if name.strip()]
-    pose_track(tc_list, args.est_refine_iter, args.track_refine_iter, args.kf_scale, show_vis=not args.no_vis, seed=args.seed)
+    if args.symmetry_files is not None:
+        sym_files = []
+        for s in args.symmetry_files.split(","):
+            s_clean = s.strip()
+            if not s_clean:
+                sym_files.append(None)
+            else:
+                if not os.path.isabs(s_clean) and not os.path.exists(s_clean):
+                    cand = os.path.join(src_path, s_clean)
+                    if os.path.exists(cand):
+                        s_clean = cand
+                sym_files.append(s_clean)
+    else:
+        sym_files = None
+    pose_track(
+        tc_list,
+        args.est_refine_iter,
+        args.track_refine_iter,
+        args.kf_scale,
+        show_vis=not args.no_vis,
+        seed=args.seed,
+        symmetry_files=sym_files,
+    )

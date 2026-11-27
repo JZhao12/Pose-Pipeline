@@ -14,6 +14,7 @@ import logging
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
+from typing import Any
 
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 foundationpose_path = os.path.join(src_path, "FoundationPose")
@@ -27,10 +28,13 @@ import imageio.v2 as imageio
 import numpy as np
 import torch
 
-from utils.pose_utils import LOST_BBOX, mask_to_bbox, read_depth_m, validate_tracking_params, configure_determinism
+from utils.pose_utils import (
+    LOST_BBOX, is_valid_bbox, mask_to_bbox, read_depth_m, validate_tracking_params, configure_determinism,
+)
 from utils.bop_utils import (
-    BopScene, build_label_mask, load_models_info, load_bop_mesh, symmetry_tfs_from_info,
-    is_symmetric, pose_errors, add_error, adds_error, sample_model_points, write_bop_csv,
+    BopScene, GtInstance, build_label_mask, load_models_info, load_bop_mesh, symmetry_tfs_from_info,
+    continuous_axes_from_info, is_symmetric, pose_errors, add_error, adds_error,
+    sample_model_points, write_bop_csv,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr   # noqa: E402
 from multi_tracker import ObjectTrack, OBJECT_COLORS                              # noqa: E402
@@ -78,6 +82,7 @@ def pose_track(
         show_vis: bool = True,
         split: str = "test",
         seed: int = 0,
+        redetector: Any | None = None,
 ):
     validate_tracking_params(est_refine_iter, track_refine_iter, kf_scale)
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
@@ -104,17 +109,34 @@ def pose_track(
         logging.warning(f"{models_dir}/models_info.json 缺失：按无对称处理，且不计算 ADD(-S) 精度阈值")
         models_info = {}
 
-    # 2. 首帧真值实例 → 要追踪的物体
+    # 2. 首帧真值实例 + 后续帧新出现物体占位 → 要追踪的物体
     first_id = frame_ids[0]
     instances = scene.gt(first_id)
     if obj_ids:
-        wanted = {int(o) for o in obj_ids}
-        instances = [inst for inst in instances if inst.obj_id in wanted]
-        missing = wanted - {inst.obj_id for inst in instances}
-        if missing:
-            logging.warning(f"首帧 {first_id} 没有这些物体的真值，将被忽略：{sorted(missing)}")
+        wanted = list(dict.fromkeys(int(o) for o in obj_ids))
+        wanted_set = set(wanted)
+        instances = [inst for inst in instances if inst.obj_id in wanted_set]
+        present_ids = {inst.obj_id for inst in instances}
+        for oid in wanted:
+            if oid not in present_ids:
+                mesh_path = os.path.join(models_dir, f"obj_{oid:06d}.ply")
+                if os.path.isfile(mesh_path):
+                    logging.info(f"首帧 {first_id} 没有物体 {oid}，将在其后续出现时动态注册")
+                    instances.append(GtInstance(inst_idx=0, obj_id=oid, R=np.eye(3), t=np.full(3, np.nan)))
+                else:
+                    logging.warning(f"首帧 {first_id} 没有物体 {oid} 且缺少模型 {mesh_path}，将被忽略")
+    else:
+        present_ids = {inst.obj_id for inst in instances}
+        for late_fid in frame_ids[1:]:
+            for inst in scene.gt(late_fid):
+                if inst.obj_id not in present_ids:
+                    mesh_path = os.path.join(models_dir, f"obj_{inst.obj_id:06d}.ply")
+                    if os.path.isfile(mesh_path):
+                        present_ids.add(inst.obj_id)
+                        logging.info(f"首帧 {first_id} 缺少物体 {inst.obj_id}（见于帧 {late_fid}），将保留占位并动态注册")
+                        instances.append(GtInstance(inst_idx=0, obj_id=inst.obj_id, R=np.eye(3), t=np.full(3, np.nan)))
     if not instances:
-        raise RuntimeError(f"场景 {scene_name} 首帧 {first_id} 没有可追踪的实例（检查 scene_gt.json 与 --obj_ids）")
+        raise RuntimeError(f"场景 {scene_name} 没有可追踪的实例（检查 scene_gt.json 与 --obj_ids）")
 
     obj_count = {}
     for inst in instances:
@@ -137,16 +159,20 @@ def pose_track(
 
     os.makedirs(os.path.join(results_dir, "pose_visualization"), exist_ok=True)
     tracks, sym_tfs_list, eval_pts, diameters, symmetric_flags = [], [], [], [], []
-    for inst, name in zip(instances, names):
+    meshes_by_id = {}
+    for k, (inst, name) in enumerate(zip(instances, names)):
         info = models_info.get(str(inst.obj_id), {})
         mesh = load_bop_mesh(models_dir, inst.obj_id)
+        meshes_by_id[k + 1] = mesh
         sym_tfs = symmetry_tfs_from_info(info)
+        cont_axes = continuous_axes_from_info(info)
         obj_res_dir = os.path.join(results_dir, name)
         os.makedirs(os.path.join(obj_res_dir, "ob_in_cam"), exist_ok=True)
         tracks.append(ObjectTrack(
             name, mesh, scorer=scorer, refiner=refiner, glctx=glctx,
             kf_scale=kf_scale, debug_dir=obj_res_dir,
             symmetry_tfs=sym_tfs if len(sym_tfs) > 1 else None,
+            continuous_axes=cont_axes if len(cont_axes) > 0 else None,
         ))
         sym_tfs_list.append(sym_tfs)
         eval_mesh = load_bop_mesh(eval_models_dir, inst.obj_id, max_tex_size=None)
@@ -164,9 +190,19 @@ def pose_track(
     adds_errs = [[None] * total_frames for _ in range(n_obj)]
     n_frames_gt = [0] * n_obj
     bop_rows = []
-    active = [True] * n_obj
+    registered = [False] * n_obj
+    tracker_2D_initialized = False
+    redetector_inst = redetector
+    miss_streaks = [0] * n_obj
     last_gt_t = [inst.t.copy() for inst in instances]
     processed_frames = 0
+
+    def _get_redetector():
+        nonlocal redetector_inst
+        if redetector_inst is None:
+            import redetector as _redetector
+            redetector_inst = _redetector.CnosReDetector()
+        return redetector_inst
 
     # 4. 逐帧
     try:
@@ -193,43 +229,92 @@ def pose_track(
             # --- 2D mask ---
             if i == 0 or mask_source == "gt":
                 label = build_label_mask(scene, fid, matched, shape=color.shape[:2])
-                if i == 0:
-                    for k in range(n_obj):
-                        if not np.any(label == (k + 1)):
-                            active[k] = False
-                            logging.warning(f"首帧 {frame_str} 缺少 {names[k]} 的可见 mask，将跳过该实例")
-                    if not any(active):
-                        raise RuntimeError(
-                            f"场景 {scene_name} 首帧 {frame_str} 没有任何实例具有有效 mask_visib，无法启动追踪"
-                        )
-                    if tracker_2D is not None:
-                        tracker_2D.initialize(color, init_info={"mask": label})
+                if i == 0 and tracker_2D is not None and np.any(label > 0):
+                    tracker_2D.initialize(color, init_info={"mask": label})
+                    tracker_2D_initialized = True
             else:
-                label = tracker_2D.track_mask(color)
+                label = (
+                    tracker_2D.track_mask(color)
+                    if tracker_2D_initialized
+                    else np.zeros(color.shape[:2], dtype=np.uint8)
+                )
 
             # --- 3D 估计 ---
+            poses_frame = [None] * n_obj
+            bboxes_frame = [list(LOST_BBOX)] * n_obj
+            lost_ids = []
             for k, tr in enumerate(tracks):
                 gt_inst = matched[k]
                 if gt_inst is not None:
                     n_frames_gt[k] += 1
-                if not active[k]:
-                    continue
 
-                obj_mask = label == (k + 1)
+                obj_id = k + 1
+                obj_mask = label == obj_id
                 bbox_2d = mask_to_bbox(obj_mask)
-                bbox_seqs[k][i] = bbox_2d
-                if i == 0:
-                    try:
-                        pose = tr.register(color, depth, K, obj_mask, est_refine_iter)
-                    except RuntimeError as e:
-                        if sum(active) == 1:
-                            raise
-                        logging.warning(f"首帧 {frame_str} {names[k]} register 失败，降级跳过该实例：{e}")
-                        active[k] = False
-                        continue
-                else:
-                    pose = tr.track(color, depth, K, bbox_2d, track_refine_iter, frame_str)
+                bboxes_frame[k] = bbox_2d
 
+                pose = None
+                if i == 0 or mask_source == "gt":
+                    if not registered[k]:
+                        if np.any(obj_mask):
+                            try:
+                                pose = tr.register(color, depth, K, obj_mask, est_refine_iter)
+                                registered[k] = True
+                            except RuntimeError as e:
+                                logging.warning(f"frame {frame_str} {names[k]} register 失败，保持未注册：{e}")
+                                pose = None
+                    else:
+                        pose = tr.track(
+                            color, depth, K, bbox_2d, track_refine_iter, frame_str,
+                            obj_mask=obj_mask, est_refine_iter=est_refine_iter,
+                        )
+                else:
+                    if registered[k]:
+                        pose = tr.track(
+                            color, depth, K, bbox_2d, track_refine_iter, frame_str,
+                            obj_mask=obj_mask, est_refine_iter=est_refine_iter,
+                        )
+                    if pose is not None:
+                        miss_streaks[k] = 0
+                    elif (not registered[k]) or (not is_valid_bbox(bbox_2d)) or (not np.any(obj_mask)) or tr.fail_count >= 2:
+                        should_detect = (miss_streaks[k] < 10) or (miss_streaks[k] % 5 == 0)
+                        miss_streaks[k] += 1
+                        if should_detect:
+                            lost_ids.append(obj_id)
+
+                poses_frame[k] = pose
+
+            # --- Cutie 模式下选择性批量重检测 / 首现注册 ---
+            if i > 0 and mask_source == "cutie" and lost_ids:
+                det_masks = _get_redetector().detect(color, lost_ids, meshes_by_id, cam_K=K)
+                for obj_id in lost_ids:
+                    det_mask = det_masks.get(obj_id)
+                    if det_mask is not None and np.any(det_mask):
+                        det_bin = np.asarray(det_mask) > 0
+                        k = obj_id - 1
+                        if not registered[k]:
+                            try:
+                                pose_rec = tracks[k].register(color, depth, K, det_bin, est_refine_iter)
+                                registered[k] = True
+                            except RuntimeError as e:
+                                logging.warning(f"frame {frame_str} {names[k]} 动态 register 失败：{e}")
+                                pose_rec = None
+                        else:
+                            pose_rec = tracks[k].reregister(color, depth, K, det_bin, est_refine_iter)
+                        if pose_rec is not None:
+                            if not tracker_2D_initialized:
+                                tracker_2D.initialize(color, init_info={"mask": det_bin.astype(np.uint8) * obj_id})
+                                tracker_2D_initialized = True
+                            else:
+                                tracker_2D.reinitialize_object(color, obj_id=obj_id, mask=det_bin)
+                            poses_frame[k] = pose_rec
+                            bboxes_frame[k] = mask_to_bbox(det_bin)
+                            miss_streaks[k] = 0
+
+            # --- 保存与评测 ---
+            for k, tr in enumerate(tracks):
+                bbox_seqs[k][i] = bboxes_frame[k]
+                pose = poses_frame[k]
                 if pose is None:
                     continue
                 pose_seqs[k][i] = pose
@@ -240,6 +325,7 @@ def pose_track(
                 })
                 vis_color = tr.draw(K, vis_color, pose, color=OBJECT_COLORS[k % len(OBJECT_COLORS)], label=names[k])
 
+                gt_inst = matched[k]
                 if gt_inst is not None:
                     T_gt = gt_inst.pose()
                     t_e, r_e = pose_errors(pose, T_gt, sym_tfs_list[k])

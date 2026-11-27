@@ -45,6 +45,9 @@ class KalmanFilter6D:
             init_std_rot: float = np.deg2rad(2.0),
             init_std_vt: float = 0.01,
             init_std_w: float = np.deg2rad(2.0),
+            continuous_axes: np.ndarray | None = None,
+            sym_axis_meas_std_rad: float | None = None,
+            sym_axis_proc_std_rad: float | None = None,
     ):
         ndim, dt = 6, 1.0
         # 状态转移 F（12x12）：位姿 += α·速度；速度 ← α·速度（α=1 为匀速模型，α=0 为随机游走）
@@ -83,6 +86,54 @@ class KalmanFilter6D:
             val = getattr(self, name)
             if not np.isfinite(val) or val <= 0:
                 raise ValueError(f"{name} 必须为有限正数")
+
+        if sym_axis_proc_std_rad is not None:
+            self.sym_axis_proc_std_rad = float(sym_axis_proc_std_rad)
+            if not np.isfinite(self.sym_axis_proc_std_rad) or self.sym_axis_proc_std_rad <= 0.0:
+                raise ValueError("sym_axis_proc_std_rad 必须为有限正数")
+        else:
+            self.sym_axis_proc_std_rad = float(np.deg2rad(0.3))
+
+        if sym_axis_meas_std_rad is not None:
+            self.sym_axis_meas_std_rad = float(sym_axis_meas_std_rad)
+            if not np.isfinite(self.sym_axis_meas_std_rad) or self.sym_axis_meas_std_rad <= 0.0:
+                raise ValueError("sym_axis_meas_std_rad 必须为有限正数")
+        else:
+            self.sym_axis_meas_std_rad = float(
+                max(np.deg2rad(15.0), 10.0 * self.measurement_noise_scale * self.meas_std_rot)
+            )
+
+        self._sym_proj_obj = None
+        self.continuous_axes = np.zeros((0, 3), dtype=np.float64)
+        if continuous_axes is not None:
+            axes = np.asarray(continuous_axes, dtype=np.float64)
+            if axes.size == 0:
+                if axes.ndim != 2 or axes.shape[1] != 3:
+                    raise ValueError(f"空 continuous_axes 形状必须为 (0, 3)，收到 shape={axes.shape}")
+            else:
+                if axes.ndim == 1:
+                    axes = axes.reshape(1, -1)
+                if axes.ndim != 2 or axes.shape[1] != 3 or not np.all(np.isfinite(axes)):
+                    raise ValueError(f"continuous_axes 必须为 (K, 3) 有限浮点数组，收到 shape={axes.shape}")
+                norms = np.linalg.norm(axes, axis=1, keepdims=True)
+                if np.any(norms < 1e-12):
+                    raise ValueError("continuous_axes 包含零向量")
+                unit_axes = axes / norms
+                _, s_vals, vt = np.linalg.svd(unit_axes, full_matrices=False)
+                basis = vt[s_vals > 1e-6]
+                if len(basis) > 0:
+                    self._sym_proj_obj = self._symmetrize(basis.T @ basis)
+                    self.continuous_axes = unit_axes
+
+    @property
+    def has_continuous_axes(self) -> bool:
+        return self._sym_proj_obj is not None
+
+    def _sym_projectors(self, mean):
+        R = self._rot(mean[3:6]).as_matrix()
+        P_par = self._symmetrize(R @ self._sym_proj_obj @ R.T)
+        P_perp = np.eye(3, dtype=np.float64) - P_par
+        return P_par, P_perp
 
     # ---------- 旋转工具 ----------
     @staticmethod
@@ -142,13 +193,29 @@ class KalmanFilter6D:
         std = ([self.proc_std_t] * 3 + [self.proc_std_rot] * 3 +
                [self.proc_std_vt] * 3 + [self.proc_std_w] * 3)
         motion_cov = np.diag(np.square(std))
+        if self._sym_proj_obj is not None:
+            P_par, P_perp = self._sym_projectors(new_mean)
+            motion_cov[3:6, 3:6] = (
+                (self.proc_std_rot ** 2) * P_perp
+                + (self.sym_axis_proc_std_rad ** 2) * P_par
+            )
         new_cov = np.linalg.multi_dot((self._motion_mat, covariance, self._motion_mat.T)) + motion_cov
         return new_mean, self._symmetrize(new_cov)
 
-    def _meas_cov(self):
+    def _meas_cov(self, mean=None):
         s = self.measurement_noise_scale
-        std = [s * self.meas_std_t] * 3 + [s * self.meas_std_rot] * 3
-        return np.diag(np.square(std))
+        if self._sym_proj_obj is None:
+            std = [s * self.meas_std_t] * 3 + [s * self.meas_std_rot] * 3
+            return np.diag(np.square(std))
+        if mean is None:
+            raise ValueError("启用 continuous_axes 时 _meas_cov 需要当前状态 mean")
+        P_par, P_perp = self._sym_projectors(mean)
+        cov = np.diag(np.square([s * self.meas_std_t] * 3 + [0.0] * 3))
+        cov[3:6, 3:6] = (
+            ((s * self.meas_std_rot) ** 2) * P_perp
+            + (self.sym_axis_meas_std_rad ** 2) * P_par
+        )
+        return self._symmetrize(cov)
 
     def _meas_cov_xy(self, mean):
         std_xy = [self.xy_std_per_depth * self._depth_scale(mean)] * 2
@@ -156,7 +223,7 @@ class KalmanFilter6D:
 
     def project(self, mean, covariance):
         """6D 观测空间：返回名义位姿与 S = H P Hᵀ + R。"""
-        innovation_cov = self._meas_cov()
+        innovation_cov = self._meas_cov(mean)
         projected_cov = np.linalg.multi_dot((self._update_mat, covariance, self._update_mat.T)) + innovation_cov
         return np.array(mean[:6], dtype=np.float64, copy=True), self._symmetrize(projected_cov)
 
@@ -168,7 +235,7 @@ class KalmanFilter6D:
 
     def update(self, mean, covariance, measurement):
         """用完整 6D 位姿观测 [t, rotvec] 修正（Joseph 稳定协方差形式）。"""
-        meas_cov = self._meas_cov()
+        meas_cov = self._meas_cov(mean)
         projected_cov = self._symmetrize(
             np.linalg.multi_dot((self._update_mat, covariance, self._update_mat.T)) + meas_cov
         )

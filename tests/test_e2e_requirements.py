@@ -378,7 +378,7 @@ def test_t1_r2_cli_symmetry_file_and_symmetry_files_forwarding(tmp_path, monkeyp
     assert help_multi.returncode == 0 and "--symmetry_files" in help_multi.stdout
 
     seq_a = make_offline_seq(tmp_path / "offline" / "obj_a", n_frames=2)
-    seq_b = make_offline_seq(tmp_path / "offline" / "obj_b", n_frames=2)
+    seq_b = make_offline_seq(tmp_path / "offline" / "obj_b", n_frames=2, mask_box=(36, 16, 20, 20))
     sym_a_path = tmp_path / "sym_a.json"
     sym_b_path = tmp_path / "sym_b.json"
     sym_a_path.write_text(json.dumps({"symmetries_continuous": [{"axis": [0, 1, 0], "offset": [0, 0, 0]}]}))

@@ -205,3 +205,154 @@ def test_joseph_covariance_stays_spd_under_extreme_small_kf_scale():
         assert np.all(np.isfinite(cov))
         assert np.allclose(cov, cov.T, atol=1e-15)
         assert np.linalg.eigvalsh(cov).min() > 0.0
+
+
+def _spin_step_rms_deg(poses_rotvecs, axis):
+    ax = np.asarray(axis, dtype=np.float64)
+    ax = ax / np.linalg.norm(ax)
+    angles = []
+    for i in range(1, len(poses_rotvecs)):
+        r_prev = Rotation.from_rotvec(poses_rotvecs[i - 1])
+        r_cur = Rotation.from_rotvec(poses_rotvecs[i])
+        rv = (r_prev.inv() * r_cur).as_rotvec()
+        angles.append(float(np.rad2deg(abs(np.dot(rv, ax)))))
+    return float(np.sqrt(np.mean(np.square(angles))))
+
+
+def test_continuous_axes_none_and_empty_identical():
+    """continuous_axes=None 与空数组 (0, 3) 在完整更新循环中按位等价。"""
+    kf_none = KalmanFilter6D(KF_SCALE)
+    kf_empty = KalmanFilter6D(KF_SCALE, continuous_axes=np.zeros((0, 3), dtype=np.float64))
+    assert not kf_none.has_continuous_axes
+    assert not kf_empty.has_continuous_axes
+
+    rng = np.random.default_rng(101)
+    init_meas = pose6([0.02, -0.04, 0.7], [0.2, -0.3, 0.4])
+    s_none = kf_none.initiate(init_meas)
+    s_empty = kf_empty.initiate(init_meas)
+    for k in range(40):
+        s_none = kf_none.predict(*s_none)
+        s_empty = kf_empty.predict(*s_empty)
+        p_none = kf_none.project(*s_none)
+        p_empty = kf_empty.project(*s_empty)
+        assert np.allclose(p_none[0], p_empty[0], atol=1e-15)
+        assert np.allclose(p_none[1], p_empty[1], atol=1e-15)
+
+        xy_meas = init_meas[:2] + np.array([0.002 * np.sin(k), -0.001 * np.cos(k)])
+        s_none = kf_none.update_from_xy(*s_none, xy_meas)
+        s_empty = kf_empty.update_from_xy(*s_empty, xy_meas)
+
+        meas = init_meas + rng.normal(0.0, 0.01, size=6)
+        s_none = kf_none.update(*s_none, meas)
+        s_empty = kf_empty.update(*s_empty, meas)
+
+    assert np.allclose(s_none[0], s_empty[0], atol=1e-15)
+    assert np.allclose(s_none[1], s_empty[1], atol=1e-15)
+
+
+@pytest.mark.parametrize("tilt_deg_per_frame", [2.0, 10.0, 15.0])
+def test_continuous_axis_suppresses_spin_preserves_rapid_tilt(tilt_deg_per_frame):
+    """绕对称轴注入 4° 自旋噪声且存在快速正交倾斜时，自旋抖动大幅抑制且正交倾斜误差 < 1.5°。"""
+    rng = np.random.default_rng(42)
+    sym_axis = np.array([0.0, 1.0, 0.0])
+    tilt_axis = np.array([1.0, 0.0, 0.0])
+
+    n_frames = 60
+    true_R = []
+    meas_list = []
+    for t in range(n_frames):
+        R_tilt = Rotation.from_rotvec(tilt_axis * np.deg2rad(tilt_deg_per_frame * t)).as_matrix()
+        R_spin = Rotation.from_rotvec(sym_axis * np.deg2rad(float(rng.normal(0.0, 4.0)))).as_matrix()
+        R_m = R_tilt @ R_spin
+        true_R.append(R_tilt)
+        meas_list.append(np.r_[[0.0, 0.0, 0.6], Rotation.from_matrix(R_m).as_rotvec()])
+
+    def _run(axes):
+        kf = KalmanFilter6D(KF_SCALE, continuous_axes=axes)
+        state = kf.initiate(meas_list[0])
+        rotvecs = [state[0][3:6].copy()]
+        for m in meas_list[1:]:
+            pred = kf.predict(*state)
+            state = kf.update(*pred, m)
+            assert np.linalg.eigvalsh(state[1]).min() > 0.0
+            rotvecs.append(state[0][3:6].copy())
+        return rotvecs
+
+    rv_base = _run(None)
+    rv_sym = _run(np.array([sym_axis]))
+
+    rms_base = _spin_step_rms_deg(rv_base, sym_axis)
+    rms_sym = _spin_step_rms_deg(rv_sym, sym_axis)
+    assert rms_sym <= 0.2 * rms_base, f"tilt={tilt_deg_per_frame}: base={rms_base:.3f}, sym={rms_sym:.3f}"
+
+    tilt_errs = []
+    for t in range(10, n_frames):
+        R_est = Rotation.from_rotvec(rv_sym[t]).as_matrix()
+        rv_err = Rotation.from_matrix(true_R[t].T @ R_est).as_rotvec()
+        tilt_errs.append(float(np.rad2deg(abs(np.dot(rv_err, tilt_axis)))))
+    assert float(np.mean(tilt_errs)) < 1.5
+
+
+def test_continuous_axis_arbitrary_orientation_and_pi_crossing():
+    """任意大角度倾斜与跨越 ±π 边界时，体坐标系对称轴抑制仍稳定且协方差正定。"""
+    sym_axis = np.array([0.0, 1.0, 0.0])
+    R_base = Rotation.from_euler("xyz", [65.0, 178.0, -40.0], degrees=True).as_matrix()
+    rng = np.random.default_rng(33)
+
+    kf_base = KalmanFilter6D(KF_SCALE)
+    kf_sym = KalmanFilter6D(KF_SCALE, continuous_axes=np.array([sym_axis]))
+    p0 = np.r_[[0.0, 0.0, 0.6], Rotation.from_matrix(R_base).as_rotvec()]
+    s_base = kf_base.initiate(p0)
+    s_sym = kf_sym.initiate(p0)
+
+    rv_base, rv_sym = [s_base[0][3:6].copy()], [s_sym[0][3:6].copy()]
+    for _ in range(40):
+        R_m = R_base @ Rotation.from_rotvec(sym_axis * np.deg2rad(float(rng.normal(0.0, 5.0)))).as_matrix()
+        pm = np.r_[[0.0, 0.0, 0.6], Rotation.from_matrix(R_m).as_rotvec()]
+        s_base = kf_base.update(*kf_base.predict(*s_base), pm)
+        s_sym = kf_sym.update(*kf_sym.predict(*s_sym), pm)
+        assert np.allclose(s_sym[1], s_sym[1].T, atol=1e-14)
+        assert np.linalg.eigvalsh(s_sym[1]).min() > 0.0
+        rv_base.append(s_base[0][3:6].copy())
+        rv_sym.append(s_sym[0][3:6].copy())
+
+    assert _spin_step_rms_deg(rv_sym, sym_axis) <= 0.3 * _spin_step_rms_deg(rv_base, sym_axis)
+
+
+def test_continuous_axes_multi_collinear_and_orthogonal():
+    """共线多轴退化为单轴；正交双轴在两个轴向均抑制而第 3 轴保持响应。"""
+    kf_single = KalmanFilter6D(KF_SCALE, continuous_axes=np.array([[0.0, 1.0, 0.0]]))
+    kf_collinear = KalmanFilter6D(KF_SCALE, continuous_axes=np.array([[0.0, 2.0, 0.0], [0.0, -5.0, 0.0]]))
+    assert np.allclose(kf_single._sym_proj_obj, kf_collinear._sym_proj_obj, atol=1e-12)
+
+    kf_dual = KalmanFilter6D(KF_SCALE, continuous_axes=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]))
+    assert kf_dual.has_continuous_axes
+    init = pose6([0.0, 0.0, 0.6], [0.0, 0.0, 0.0])
+    state = kf_dual.initiate(init)
+    meas = pose6([0.0, 0.0, 0.6], [np.deg2rad(10.0), np.deg2rad(10.0), np.deg2rad(10.0)])
+    state = kf_dual.predict(*state)
+    state = kf_dual.update(*state, meas)
+    assert np.all(np.isfinite(state[0]))
+    assert np.linalg.eigvalsh(state[1]).min() > 0.0
+    # X 轴可观测（接近 10°），Y/Z 轴被抑制（远小于 X 轴）
+    assert abs(state[0][3]) > np.deg2rad(8.0)
+    assert abs(state[0][4]) < np.deg2rad(1.0)
+    assert abs(state[0][5]) < np.deg2rad(1.0)
+
+
+def test_continuous_axes_invalid_inputs_raise_value_error():
+    ax = np.array([[0.0, 1.0, 0.0]])
+    for bad in (0.0, -0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            KalmanFilter6D(KF_SCALE, continuous_axes=ax, sym_axis_meas_std_rad=bad)
+        with pytest.raises(ValueError):
+            KalmanFilter6D(KF_SCALE, continuous_axes=ax, sym_axis_proc_std_rad=bad)
+    for bad_axes in (
+        np.array([[0.0, 0.0, 0.0]]),
+        np.array([[1.0, float("nan"), 0.0]]),
+        np.array([[1.0, float("inf"), 0.0]]),
+        np.array([[1.0, 0.0]]),
+        np.zeros((0, 2)),
+    ):
+        with pytest.raises(ValueError):
+            KalmanFilter6D(KF_SCALE, continuous_axes=bad_axes)

@@ -7,6 +7,7 @@
 - 2D bbox 为 [x, y, w, h] 像素；跟丢哨兵为 LOST_BBOX。
 """
 import glob
+import json
 import os
 
 import cv2
@@ -171,3 +172,110 @@ def mask_to_bbox(mask):
     if w <= 0 or h <= 0:
         return list(LOST_BBOX)
     return [int(x), int(y), int(w), int(h)]
+
+
+def load_offline_symmetry(
+    seq_dir: str,
+    symmetry_file: str | None = None,
+    rot_step_deg: float = 5.0,
+) -> tuple[np.ndarray | None, np.ndarray]:
+    """加载 offline/ 序列的对称性描述，返回 (symmetry_tfs, continuous_axes)。
+
+    - 未提供 symmetry_file 且 seq_dir/symmetry.json 不存在时，返回 (None, zeros((0, 3)))。
+    - 显式传入 symmetry_file 但文件不存在时，抛出 FileNotFoundError。
+    - 单位默认为米（"unit": "m"），可选 "mm"（平移与 offset 乘以 1e-3），其他单位抛 ValueError。
+    - symmetry_tfs 第 0 个元素恒为 4x4 单位阵；若离散与连续对称列表均为空，返回 (None, zeros((0, 3)))。
+    """
+    try:
+        step = float(rot_step_deg)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"rot_step_deg 必须为有限正数，收到 {rot_step_deg!r}") from exc
+    if not np.isfinite(step) or step <= 0.0:
+        raise ValueError(f"rot_step_deg 必须为有限正数，收到 {rot_step_deg!r}")
+
+    if symmetry_file is not None:
+        if not isinstance(symmetry_file, str) or not symmetry_file.strip():
+            raise ValueError(f"symmetry_file 必须为非空字符串，收到 {symmetry_file!r}")
+        path = symmetry_file
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"对称性配置文件不存在：{path}")
+    else:
+        path = os.path.join(seq_dir, "symmetry.json")
+        if not os.path.isfile(path):
+            return None, np.zeros((0, 3), dtype=np.float64)
+
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"symmetry.json 顶层必须为 JSON 对象：{path}")
+
+    unit = data.get("unit", "m")
+    if unit not in ("m", "mm"):
+        raise ValueError(f"不支持的对称单位 {unit!r}，仅支持 'm' 或 'mm'")
+    scale = 1e-3 if unit == "mm" else 1.0
+
+    disc_raw = data.get("symmetries_discrete", [])
+    if disc_raw is None:
+        disc_raw = []
+    if not isinstance(disc_raw, list):
+        raise ValueError("symmetries_discrete 必须为列表")
+
+    tfs = [np.eye(4, dtype=np.float64)]
+    for item in disc_raw:
+        try:
+            arr = np.asarray(item, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"symmetries_discrete 项无法转换为浮点矩阵：{item!r}") from exc
+        if arr.shape not in ((4, 4), (16,)) or not np.all(np.isfinite(arr)):
+            raise ValueError(f"symmetries_discrete 项必须为有限 4x4 或 16 元素矩阵，收到 shape={arr.shape}")
+        mat = arr.reshape(4, 4).copy()
+        mat[:3, 3] *= scale
+        tfs.append(mat)
+
+    cont_raw = data.get("symmetries_continuous", [])
+    if cont_raw is None:
+        cont_raw = []
+    if not isinstance(cont_raw, list):
+        raise ValueError("symmetries_continuous 必须为列表")
+
+    continuous_axes = []
+    angles = np.arange(0.0, 360.0, step, dtype=np.float64)
+    for sym in cont_raw:
+        if not isinstance(sym, dict) or "axis" not in sym:
+            raise ValueError(f"symmetries_continuous 项必须为包含 'axis' 的字典：{sym!r}")
+        try:
+            axis = np.asarray(sym["axis"], dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"symmetries_continuous 的 axis 无效：{sym['axis']!r}") from exc
+        if axis.shape != (3,) or not np.all(np.isfinite(axis)):
+            raise ValueError(f"symmetries_continuous 的 axis 必须为有限 3D 向量，收到 {sym['axis']!r}")
+        norm = float(np.linalg.norm(axis))
+        if norm < 1e-12:
+            raise ValueError("symmetries_continuous 的 axis 为零向量")
+        axis_unit = axis / norm
+        continuous_axes.append(axis_unit)
+
+        try:
+            offset = np.asarray(sym.get("offset", [0.0, 0.0, 0.0]), dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"symmetries_continuous 的 offset 无效：{sym.get('offset')!r}") from exc
+        if offset.shape != (3,) or not np.all(np.isfinite(offset)):
+            raise ValueError(f"symmetries_continuous 的 offset 必须为有限 3D 向量，收到 {sym.get('offset')!r}")
+        offset_m = offset * scale
+
+        for ang in angles:
+            R_sym = Rotation.from_rotvec(axis_unit * np.deg2rad(ang)).as_matrix()
+            tf = np.eye(4, dtype=np.float64)
+            tf[:3, :3] = R_sym
+            tf[:3, 3] = (np.eye(3) - R_sym) @ offset_m
+            tfs.append(tf)
+
+    if len(disc_raw) == 0 and len(cont_raw) == 0:
+        return None, np.zeros((0, 3), dtype=np.float64)
+
+    axes_arr = (
+        np.asarray(continuous_axes, dtype=np.float64).reshape(-1, 3)
+        if continuous_axes
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    return np.asarray(tfs, dtype=np.float64).reshape(-1, 4, 4), axes_arr

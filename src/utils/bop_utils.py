@@ -175,33 +175,69 @@ def symmetry_tfs_from_info(info, rot_step_deg=5.0):
     """models_info.json 的对称性 → (N,4,4) 变换数组，第 0 个恒为单位阵。
 
     语义同 FoundationPose/Utils.symmetry_tfs_from_info：离散对称的平移 mm→m；
-    连续对称取第一项，绕 axis 每 rot_step_deg 采样 [0, 360)。
+    连续对称绕每个 axis 每 rot_step_deg 采样 [0, 360)。
     """
+    try:
+        step = float(rot_step_deg)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"rot_step_deg 必须为有限正数，收到 {rot_step_deg!r}") from exc
+    if not np.isfinite(step) or step <= 0.0:
+        raise ValueError(f"rot_step_deg 必须为有限正数，收到 {rot_step_deg!r}")
+
     tfs = [np.eye(4)]
-    if info and "symmetries_discrete" in info:
+    if info and info.get("symmetries_discrete"):
         for s in np.asarray(info["symmetries_discrete"], dtype=np.float64).reshape(-1, 4, 4):
             s = s.copy()
             s[:3, 3] *= 1e-3
             tfs.append(s)
-    if info and "symmetries_continuous" in info:
-        sym = info["symmetries_continuous"][0]
-        axis = np.asarray(sym["axis"], dtype=np.float64).reshape(3)
-        offset = np.asarray(sym.get("offset", [0, 0, 0]), dtype=np.float64).reshape(3) * 1e-3
-        if np.linalg.norm(axis) < 1e-12:
-            raise ValueError("symmetries_continuous 的 axis 为零向量")
-        axis = axis / np.linalg.norm(axis)
-        for ang in np.arange(0.0, 360.0, float(rot_step_deg)):   # 含 0°（与 FoundationPose 的实现一致，单位阵会重复一次）
-            tf = np.eye(4)
-            R_sym = Rotation.from_rotvec(axis * np.deg2rad(ang)).as_matrix()
-            tf[:3, :3] = R_sym
-            # 绕过点 offset 的轴旋转 R：x' = R (x - offset) + offset = R x + (I - R) offset
-            tf[:3, 3] = (np.eye(3) - R_sym) @ offset
-            tfs.append(tf)
+    if info and info.get("symmetries_continuous"):
+        cont = info["symmetries_continuous"]
+        if not isinstance(cont, list):
+            raise ValueError("symmetries_continuous 必须为列表")
+        angles = np.arange(0.0, 360.0, step)
+        for sym in cont:
+            if not isinstance(sym, dict) or "axis" not in sym:
+                raise ValueError(f"symmetries_continuous 项必须包含 axis：{sym!r}")
+            axis = np.asarray(sym["axis"], dtype=np.float64).reshape(3)
+            offset = np.asarray(sym.get("offset", [0, 0, 0]), dtype=np.float64).reshape(3) * 1e-3
+            if not np.all(np.isfinite(axis)) or np.linalg.norm(axis) < 1e-12:
+                raise ValueError("symmetries_continuous 的 axis 为零向量或非有限值")
+            if not np.all(np.isfinite(offset)):
+                raise ValueError("symmetries_continuous 的 offset 包含非有限值")
+            axis = axis / np.linalg.norm(axis)
+            for ang in angles:   # 含 0°（与 FoundationPose 的实现一致，单位阵会重复一次）
+                tf = np.eye(4)
+                R_sym = Rotation.from_rotvec(axis * np.deg2rad(ang)).as_matrix()
+                tf[:3, :3] = R_sym
+                # 绕过点 offset 的轴旋转 R：x' = R (x - offset) + offset = R x + (I - R) offset
+                tf[:3, 3] = (np.eye(3) - R_sym) @ offset
+                tfs.append(tf)
     return np.asarray(tfs, dtype=np.float64).reshape(-1, 4, 4)
 
 
+def continuous_axes_from_info(info: dict | None) -> np.ndarray:
+    """从 BOP models_info 条目提取连续对称轴单位向量，返回 (K, 3) float64。"""
+    if not info or not info.get("symmetries_continuous"):
+        return np.zeros((0, 3), dtype=np.float64)
+    cont = info["symmetries_continuous"]
+    if not isinstance(cont, list):
+        raise ValueError("symmetries_continuous 必须为列表")
+    axes = []
+    for sym in cont:
+        if not isinstance(sym, dict) or "axis" not in sym:
+            raise ValueError(f"symmetries_continuous 项必须包含 axis：{sym!r}")
+        axis = np.asarray(sym["axis"], dtype=np.float64)
+        if axis.shape != (3,) or not np.all(np.isfinite(axis)):
+            raise ValueError(f"symmetries_continuous 的 axis 必须为有限 3D 向量，收到 {sym['axis']!r}")
+        norm = float(np.linalg.norm(axis))
+        if norm < 1e-12:
+            raise ValueError("symmetries_continuous 的 axis 为零向量")
+        axes.append(axis / norm)
+    return np.asarray(axes, dtype=np.float64).reshape(-1, 3)
+
+
 def is_symmetric(info):
-    return bool(info) and ("symmetries_discrete" in info or "symmetries_continuous" in info)
+    return bool(info) and (bool(info.get("symmetries_discrete")) or bool(info.get("symmetries_continuous")))
 
 
 # ---------- 误差 ----------
