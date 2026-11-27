@@ -47,27 +47,9 @@ Given a metric CAD model of a rigid object and an RGB-D sequence (or live Intel 
 
 ## Visualisation Results
 
-Two hand-held sequences recorded with an Intel RealSense D435 at `640×480` (`teabox_D435`: **455 frames**; `medbox_D435`: **404 frames**). For each object, the **Pipeline Stages** figure shows frame 0 across four stages (`Input RGB-D`, high-contrast `Segmentation Mask`, `2D Bounding Box`, and `6D Pose Estimate`), and the **Tracking Sequence** grid shows 8 keyframes spanning full 3D rotation and hand occlusion.
-
-### Tea Box (`teabox_D435`, 455 frames)
-
-<p align="center">
-  <img src="docs/images/teabox_D435_stages.png" alt="Tea box frame 0 pipeline stages: input RGB-D, cyan segmentation mask, 2D bounding box, and 6D pose" width="880">
-</p>
-<p align="center">
-  <img src="docs/images/teabox_D435_tracking.png" alt="Tea box 6-DoF tracking across 8 keyframes spanning 455 frames" width="960">
-</p>
-
-### Medicine Box (`medbox_D435`, 404 frames)
-
-<p align="center">
-  <img src="docs/images/medbox_D435_stages.png" alt="Medicine box frame 0 pipeline stages: input RGB-D, high-contrast cyan segmentation mask, 2D bounding box, and 6D pose" width="880">
-</p>
-<p align="center">
-  <img src="docs/images/medbox_D435_tracking.png" alt="Medicine box 6-DoF tracking across 8 keyframes spanning 404 frames" width="960">
-</p>
-
 ### Animated Sequence Previews
+
+Two hand-held sequences recorded with an Intel RealSense D435 at `640×480` (`teabox_D435`: **455 frames**; `medbox_D435`: **404 frames**), showing continuous 6-DoF pose tracking through full 3D rotation and hand occlusion.
 
 <table align="center">
   <tr>
