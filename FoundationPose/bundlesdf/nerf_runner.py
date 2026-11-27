@@ -478,11 +478,13 @@ class NerfRunner:
 
 
   def get_gradients(self):
+    max_pose_grad = 0
     if self.models['pose_array'] is not None:
       max_pose_grad = torch.abs(self.models['pose_array'].data.grad).max()
     max_embed_grad = 0
     for embed in self.models['embed_fn'].embeddings:
       max_embed_grad = max(max_embed_grad,torch.abs(embed.weight.grad).max())
+    max_feature_grad = 0
     if self.models['feature_array'] is not None:
       max_feature_grad = torch.abs(self.models['feature_array'].data.grad).max()
     return max_pose_grad, max_embed_grad, max_feature_grad
@@ -543,8 +545,8 @@ class NerfRunner:
       inds = torch.argmax(mask.float(), axis=1)
       inds = inds[..., None]
       z_min = torch.gather(z_vals,dim=1,index=inds)
-      weights = ray_weights * (depth<=self.cfg['far']*self.cfg['sc_factor']) * (mask.any(dim=-1))
-      depth_loss = ((z_min*weights-depth.view(-1,1)*weights)**2).mean() * self.cfg['depth_weight']
+      weights = ray_weights * (target_d<=self.cfg['far']*self.cfg['sc_factor']) * (mask.any(dim=-1))
+      depth_loss = ((z_min*weights.view(-1,1)-target_d.view(-1,1)*weights.view(-1,1))**2).mean() * self.cfg['depth_weight']
       loss = loss+depth_loss
 
     truncation = self.get_truncation()
@@ -819,7 +821,7 @@ class NerfRunner:
           raw, normals,valid_samples = self.run_network(pts, viewdirs, frame_ids, tf=tf, valid_samples=valid_samples, get_normals=False)
         else:
           pts = rays_o[..., None, :] + rays_d[..., None, :] * z_samples[..., :, None]  # [N_rays, N_samples + self.cfg['N_importance'], 3]
-          raw_fine,valid_samples_importance = self.run_network(pts, viewdirs, frame_ids, tf=tf, valid_samples=valid_samples_importance, get_normals=False)
+          raw_fine, _, valid_samples_importance = self.run_network(pts, viewdirs, frame_ids, tf=tf, valid_samples=valid_samples_importance, get_normals=False)
           z_vals = torch.cat([z_vals, z_samples], -1)  #(N_ray, N_sample)
           indices = torch.argsort(z_vals, dim=-1)
           z_vals = torch.gather(z_vals,dim=1,index=indices)
@@ -1009,7 +1011,7 @@ class NerfRunner:
     normals = None
     if get_normals:
       sdf = outputs[...,-1]
-      d_output = torch.zeros(sdf.shape, device=sdf.device)
+      d_output = torch.ones_like(sdf)
       normals = torch.autograd.grad(outputs=sdf,inputs=inputs_flat,grad_outputs=d_output,create_graph=False,retain_graph=True,only_inputs=True,allow_unused=True)[0]
       normals = normals.reshape(N_ray,N_sample,3)
 
@@ -1070,7 +1072,7 @@ class NerfRunner:
     tx = np.arange(x_min+0.5*voxel_size, x_max, voxel_size)
     ty = np.arange(y_min+0.5*voxel_size, y_max, voxel_size)
     tz = np.arange(z_min+0.5*voxel_size, z_max, voxel_size)
-    N = len(tx)
+    Nx, Ny, Nz = len(tx), len(ty), len(tz)
     query_pts = torch.tensor(np.stack(np.meshgrid(tx, ty, tz, indexing='ij'), -1).astype(np.float32).reshape(-1,3)).float().cuda()
 
     if self.octree_m is not None:
@@ -1092,9 +1094,9 @@ class NerfRunner:
         outputs,valid_samples = self.run_network_density(inputs=inputs)
       sigma.append(outputs)
     sigma = torch.cat(sigma, dim=0)
-    sigma_ = torch.ones((N**3)).float().cuda()
+    sigma_ = torch.ones((Nx * Ny * Nz), device=query_pts.device, dtype=torch.float32)
     sigma_[valid] = sigma.reshape(-1)
-    sigma = sigma_.reshape(N,N,N).data.cpu().numpy()
+    sigma = sigma_.reshape(Nx, Ny, Nz).data.cpu().numpy()
 
     logging.info('Running Marching Cubes')
     from skimage import measure
@@ -1209,21 +1211,26 @@ class NerfRunner:
             all_tri_visited[trtind__]=1
             count +=1
 
-      uvs = torch.zeros((len(locations),2)).cuda().float()
+      uvs = torch.zeros((len(locations),2), device='cuda', dtype=torch.float32)
       common.rayColorToTextureImageCUDA(torch.from_numpy(mesh.faces).cuda().long(), torch.from_numpy(mesh.vertices).cuda().float(), torch.from_numpy(locations).cuda().float(), torch.from_numpy(index_tri).cuda().long(), torch.from_numpy(uvs_tex).cuda().float(), uvs)
       uvs = torch.round(uvs).long()
-      uvs_flat = uvs[:,1]*(W-1) + uvs[:,0]
+      uvs[:, 0] = uvs[:, 0].clamp(0, W - 1)
+      uvs[:, 1] = uvs[:, 1].clamp(0, H - 1)
+      uvs_flat = uvs[:,1]*W + uvs[:,0]
       uvs_flat_unique, inverse_ids, cnts = torch.unique(uvs_flat, return_counts=True, return_inverse=True)
-      perm = torch.arange(inverse_ids.size(0)).cuda()
+      perm = torch.arange(inverse_ids.size(0), device='cuda')
       inverse_ids, perm = inverse_ids.flip([0]), perm.flip([0])
       unique_ids = inverse_ids.new_empty(uvs_flat_unique.size(0)).scatter_(0, inverse_ids, perm)
-      uvs_unique = torch.stack((uvs_flat_unique%(W-1), uvs_flat_unique//(W-1)), dim=-1).reshape(-1,2)
+      uvs_unique = torch.stack((uvs_flat_unique%W, uvs_flat_unique//W), dim=-1).reshape(-1,2)
       cur_weights= bool_weights[unique_ids].cuda().float()
       tex_image[uvs_unique[:,1],uvs_unique[:,0]] += torch.from_numpy(ray_colors).cuda().float()[unique_ids]*cur_weights.reshape(-1,1)
       weight_tex_image[uvs_unique[:,1], uvs_unique[:,0]] += cur_weights
 
-    tex_image = tex_image/weight_tex_image[...,None]
-    tex_image = tex_image.data.cpu().numpy()
+    renderer.close()
+    valid_w = weight_tex_image > 0
+    tex_image_out = torch.zeros_like(tex_image)
+    tex_image_out[valid_w] = tex_image[valid_w] / weight_tex_image[valid_w][..., None]
+    tex_image = tex_image_out.data.cpu().numpy()
     tex_image = np.clip(tex_image,0,255).astype(np.uint8)
     tex_image = tex_image[::-1].copy()
     new_texture = texture_map_interpolation(tex_image)

@@ -25,11 +25,20 @@ vectorMatrix4f cluster_poses(float angle_diff, float dist_diff, const vectorMatr
 {
   printf("num original candidates = %zu\n",poses_in.size());
   vectorMatrix4f poses_out;
+  if (poses_in.empty())
+  {
+    return poses_out;
+  }
+  vectorMatrix4f sym_tfs = symmetry_tfs;
+  if (sym_tfs.empty())
+  {
+    sym_tfs.push_back(Eigen::Matrix4f::Identity());
+  }
   poses_out.push_back(poses_in[0]);
 
   const float radian_thres = angle_diff/180.0*M_PI;
 
-  for (int i=1;i<poses_in.size();i++)
+  for (size_t i=1;i<poses_in.size();i++)
   {
     bool isnew = true;
     Eigen::Matrix4f cur_pose = poses_in[i];
@@ -43,7 +52,7 @@ vectorMatrix4f cluster_poses(float angle_diff, float dist_diff, const vectorMatr
         continue;
       }
 
-      for (const auto &tf: symmetry_tfs)
+      for (const auto &tf: sym_tfs)
       {
         Eigen::Matrix4f cur_pose_tmp = cur_pose*tf;
         float rot_diff = Utils::rotationGeodesicDistance(cur_pose_tmp.block(0,0,3,3), cluster.block(0,0,3,3));

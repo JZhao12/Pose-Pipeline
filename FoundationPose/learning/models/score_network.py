@@ -11,7 +11,7 @@ import os,sys
 import numpy as np
 code_dir = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(code_dir)
-sys.path.append(f'{code_dir}/../../../../')
+sys.path.append(f'{code_dir}/../../')
 from Utils import *
 from functools import partial
 import torch.nn.functional as F

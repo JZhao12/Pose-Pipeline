@@ -10,6 +10,9 @@
 import joblib,json,gzip,pickle
 from sklearn.cluster import DBSCAN
 import shutil,re,imageio,pdb,os,sys
+_code_dir = os.path.dirname(os.path.realpath(__file__))
+if f'{_code_dir}/../' not in sys.path:
+  sys.path.append(f'{_code_dir}/../')
 from Utils import *
 import pandas as pd
 
@@ -88,6 +91,8 @@ def compute_scene_bounds(color_files,glcam_in_worlds,K,use_mask=True,base_dir=No
       pcd_all = toOpen3dCloud(r[0],r[1])
     else:
       pcd_all += toOpen3dCloud(r[0],r[1])
+  if pcd_all is None:
+    raise RuntimeError("compute_scene_bounds: 没有有效点云，请检查深度图与 mask")
   pcd = pcd_all.voxel_down_sample(eps/5)
 
   logging.info(f"merge pcd")

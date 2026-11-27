@@ -13,7 +13,7 @@ from typing import Iterator, List, Optional, Set, Union
 import numpy as np
 import torch
 code_dir = os.path.dirname(os.path.realpath(__file__))
-sys.path.append(f'{code_dir}/../../../../')
+sys.path.append(f'{code_dir}/../../')
 from Utils import *
 
 

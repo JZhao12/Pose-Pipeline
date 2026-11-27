@@ -92,11 +92,8 @@ COLOR_MAP=np.array([[0, 0, 0], #Ignore
 
 
 def set_logging_format(level=logging.INFO):
-  importlib.reload(logging)
   FORMAT = '[%(funcName)s()] %(message)s'
   logging.basicConfig(level=level, format=FORMAT)
-
-set_logging_format()
 
 
 
@@ -119,8 +116,10 @@ def make_mesh_tensors(mesh, device='cuda', max_tex_size=None):
   else:
     if mesh.visual.vertex_colors is None:
       logging.info(f"WARN: mesh doesn't have vertex_colors, assigning a pure color")
-      mesh.visual.vertex_colors = np.tile(np.array([128,128,128]).reshape(1,3), (len(mesh.vertices), 1))
-    mesh_tensors['vertex_color'] = torch.as_tensor(mesh.visual.vertex_colors[...,:3], device=device, dtype=torch.float)/255.0
+      vertex_colors = np.tile(np.array([128,128,128]).reshape(1,3), (len(mesh.vertices), 1))
+    else:
+      vertex_colors = mesh.visual.vertex_colors
+    mesh_tensors['vertex_color'] = torch.as_tensor(vertex_colors[...,:3], device=device, dtype=torch.float)/255.0
 
   mesh_tensors.update({
     'pos': torch.tensor(mesh.vertices, device=device, dtype=torch.float),
@@ -130,7 +129,7 @@ def make_mesh_tensors(mesh, device='cuda', max_tex_size=None):
   return mesh_tensors
 
 
-def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, context='cuda', get_normal=False, mesh_tensors=None, mesh=None, projection_mat=None, bbox2d=None, output_size=None, use_light=False, light_color=None, light_dir=np.array([0,0,1]), light_pos=np.array([0,0,0]), w_ambient=0.8, w_diffuse=0.5, extra={}):
+def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, context='cuda', get_normal=False, mesh_tensors=None, mesh=None, projection_mat=None, bbox2d=None, output_size=None, use_light=False, light_color=None, light_dir=np.array([0,0,1]), light_pos=np.array([0,0,0]), w_ambient=0.8, w_diffuse=0.5, extra=None):
   '''Just plain rendering, not support any gradient
   @K: (3,3) np array
   @ob_in_cams: (N,4,4) torch tensor, openCV camera
@@ -140,6 +139,8 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
   @light_dir: in cam space
   @light_pos: in cam space
   '''
+  if extra is None:
+    extra = {}
   if glctx is None:
     if context == 'gl':
       glctx = dr.RasterizeGLContext()
@@ -149,17 +150,18 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
       raise NotImplementedError
     logging.info("created context")
 
+  device = ob_in_cams.device if torch.is_tensor(ob_in_cams) else torch.device('cuda')
   if mesh_tensors is None:
-    mesh_tensors = make_mesh_tensors(mesh)
+    mesh_tensors = make_mesh_tensors(mesh, device=device)
   pos = mesh_tensors['pos']
   vnormals = mesh_tensors['vnormals']
   pos_idx = mesh_tensors['faces']
   has_tex = 'tex' in mesh_tensors
 
-  ob_in_glcams = torch.tensor(glcam_in_cvcam, device='cuda', dtype=torch.float)[None]@ob_in_cams
+  ob_in_glcams = torch.tensor(glcam_in_cvcam, device=device, dtype=torch.float)[None]@ob_in_cams
   if projection_mat is None:
     projection_mat = projection_matrix_from_intrinsics(K, height=H, width=W, znear=0.001, zfar=100)
-  projection_mat = torch.as_tensor(projection_mat.reshape(-1,4,4), device='cuda', dtype=torch.float)
+  projection_mat = torch.as_tensor(projection_mat.reshape(-1,4,4), device=device, dtype=torch.float)
   mtx = projection_mat@ob_in_glcams
 
   if output_size is None:
@@ -173,7 +175,7 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
     t = H-bbox2d[:,1]
     r = bbox2d[:,2]
     b = H-bbox2d[:,3]
-    tf = torch.eye(4, dtype=torch.float, device='cuda').reshape(1,4,4).expand(len(ob_in_cams),4,4).contiguous()
+    tf = torch.eye(4, dtype=torch.float, device=device).reshape(1,4,4).expand(len(ob_in_cams),4,4).contiguous()
     tf[:,0,0] = W/(r-l)
     tf[:,1,1] = H/(t-b)
     tf[:,3,0] = (W-r-l)/(r-l)
@@ -200,15 +202,15 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
 
   if use_light:
     if light_dir is not None:
-      light_dir_neg = -torch.as_tensor(light_dir, dtype=torch.float, device='cuda')
+      light_dir_neg = -torch.as_tensor(light_dir, dtype=torch.float, device=device)
     else:
-      light_dir_neg = torch.as_tensor(light_pos, dtype=torch.float, device='cuda').reshape(1,1,3) - pts_cam
+      light_dir_neg = torch.as_tensor(light_pos, dtype=torch.float, device=device).reshape(1,1,3) - pts_cam
     diffuse_intensity = (F.normalize(vnormals_cam, dim=-1) * F.normalize(light_dir_neg, dim=-1)).sum(dim=-1).clip(0, 1)[...,None]
     diffuse_intensity_map, _ = dr.interpolate(diffuse_intensity, rast_out, pos_idx)  # (N_pose, H, W, 1)
     if light_color is None:
       light_color = color
     else:
-      light_color = torch.as_tensor(light_color, device='cuda', dtype=torch.float)
+      light_color = torch.as_tensor(light_color, device=device, dtype=torch.float)
     color = color*w_ambient + diffuse_intensity_map*light_color*w_diffuse
 
   color = color.clip(0,1)
@@ -366,6 +368,7 @@ if wp is not None:
     d_ori = depth[h,w]
     if d_ori<0.001 or d_ori>=zfar:
       out[h,w] = 0.0
+      return
     bad_cnt = float(0)
     total = float(0)
     for u in range(w-radius, w+radius+1):
@@ -393,6 +396,12 @@ if wp is not None:
     if isinstance(depth, np.ndarray):
       depth_out = depth_out.data.cpu().numpy()
     return depth_out
+else:
+  def bilateral_filter_depth(*args, **kwargs):
+    raise ImportError("warp-lang 未安装，无法调用 bilateral_filter_depth")
+
+  def erode_depth(*args, **kwargs):
+    raise ImportError("warp-lang 未安装，无法调用 erode_depth")
 
 
 
@@ -425,9 +434,13 @@ def depth2xyzmap_batch(depths, Ks, zfar):
   bs = depths.shape[0]
   invalid_mask = (depths<0.001) | (depths>zfar)
   H,W = depths.shape[-2:]
-  vs,us = torch.meshgrid(torch.arange(0,H),torch.arange(0,W), indexing='ij')
-  vs = vs.reshape(-1).float().cuda()[None].expand(bs,-1)
-  us = us.reshape(-1).float().cuda()[None].expand(bs,-1)
+  vs,us = torch.meshgrid(
+    torch.arange(0, H, device=depths.device),
+    torch.arange(0, W, device=depths.device),
+    indexing='ij',
+  )
+  vs = vs.reshape(-1).float()[None].expand(bs,-1)
+  us = us.reshape(-1).float()[None].expand(bs,-1)
   zs = depths.reshape(bs,-1)
   Ks = Ks[:,None].expand(bs,zs.shape[-1],3,3)
   xs = (us-Ks[...,0,2])*zs/Ks[...,0,0]  #(B,N)
@@ -557,10 +570,11 @@ def random_direction():
 
 
 def compute_mesh_diameter(model_pts=None, mesh=None, n_sample=1000):
-  from sklearn.decomposition import TruncatedSVD
   if mesh is not None:
-    u, s, vh = scipy.linalg.svd(mesh.vertices, full_matrices=False)
-    pts = u@s
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    centered = verts - verts.mean(axis=0, keepdims=True)
+    _, _, vh = scipy.linalg.svd(centered, full_matrices=False)
+    pts = centered @ vh.T
     diameter = np.linalg.norm(pts.max(axis=0)-pts.min(axis=0))
     return float(diameter)
 
@@ -587,29 +601,34 @@ def compute_crop_window_tf_batch(pts=None, H=None, W=None, poses=None, K=None, c
     right = right.round()
     top = top.round()
     bottom = bottom.round()
+    width = (right - left).clamp(min=1.0)
+    height = (bottom - top).clamp(min=1.0)
 
-    tf = torch.eye(3)[None].expand(B,-1,-1).contiguous()
+    tf = torch.eye(3, device=left.device, dtype=torch.float32)[None].expand(B,-1,-1).contiguous()
     tf[:,0,2] = -left
     tf[:,1,2] = -top
-    new_tf = torch.eye(3)[None].expand(B,-1,-1).contiguous()
-    new_tf[:,0,0] = out_size[0]/(right-left)
-    new_tf[:,1,1] = out_size[1]/(bottom-top)
+    new_tf = torch.eye(3, device=left.device, dtype=torch.float32)[None].expand(B,-1,-1).contiguous()
+    new_tf[:,0,0] = out_size[0]/width
+    new_tf[:,1,1] = out_size[1]/height
     tf = new_tf@tf
     return tf
 
+  device = poses.device if torch.is_tensor(poses) else torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+  poses = torch.as_tensor(poses, device=device, dtype=torch.float32)
   B = len(poses)
-  torch.set_default_tensor_type('torch.cuda.FloatTensor')
   if method=='box_3d':
     radius = mesh_diameter*crop_ratio/2
     offsets = torch.tensor([0,0,0,
                         radius,0,0,
                         -radius,0,0,
                         0,radius,0,
-                        0,-radius,0]).reshape(-1,3)
+                        0,-radius,0], device=device, dtype=torch.float32).reshape(-1,3)
     pts = poses[:,:3,3].reshape(-1,1,3)+offsets.reshape(1,-1,3)
-    K = torch.as_tensor(K)
+    K = torch.as_tensor(K, device=device, dtype=torch.float32)
     projected = (K@pts.reshape(-1,3).T).T
-    uvs = projected[:,:2]/projected[:,2:3]
+    z = projected[:,2:3]
+    z_safe = torch.where(z.abs() < 1e-6, torch.full_like(z, 1e-6), z)
+    uvs = projected[:,:2]/z_safe
     uvs = uvs.reshape(B, -1, 2)
     center = uvs[:,0]  #(B,2)
     radius = torch.abs(uvs-center.reshape(-1,1,2)).reshape(B,-1).max(axis=-1)[0].reshape(-1)  #(B)
@@ -621,9 +640,7 @@ def compute_crop_window_tf_batch(pts=None, H=None, W=None, poses=None, K=None, c
     return tfs
 
   else:
-    raise RuntimeError
-
-  return tf
+    raise RuntimeError(f"Unsupported method: {method}")
 
 
 
@@ -804,30 +821,26 @@ def projection_matrix_from_intrinsics(K, height, width, znear, zfar, window_coor
 
 
 def symmetry_tfs_from_info(info, rot_angle_discrete=5):
+  from scipy.spatial.transform import Rotation
   symmetry_tfs = [np.eye(4)]
-  if 'symmetries_discrete' in info:
-    tfs = np.array(info['symmetries_discrete']).reshape(-1,4,4)
+  if info and 'symmetries_discrete' in info:
+    tfs = np.array(info['symmetries_discrete'], dtype=np.float64).reshape(-1,4,4).copy()
     tfs[...,:3,3] *= 0.001
-    symmetry_tfs = [np.eye(4)]
     symmetry_tfs += list(tfs)
-  if 'symmetries_continuous' in info:
-    axis = np.array(info['symmetries_continuous'][0]['axis']).reshape(3)
-    offset = info['symmetries_continuous'][0]['offset']
-    rxs = [0]
-    rys = [0]
-    rzs = [0]
-    if axis[0]>0:
-      rxs = np.arange(0,360,rot_angle_discrete)/180.0*np.pi
-    elif axis[1]>0:
-      rys = np.arange(0,360,rot_angle_discrete)/180.0*np.pi
-    elif axis[2]>0:
-      rzs = np.arange(0,360,rot_angle_discrete)/180.0*np.pi
-    for rx in rxs:
-      for ry in rys:
-        for rz in rzs:
-          tf = euler_matrix(rx, ry, rz)
-          tf[:3,3] = offset
-          symmetry_tfs.append(tf)
+  if info and 'symmetries_continuous' in info:
+    sym = info['symmetries_continuous'][0]
+    axis = np.array(sym['axis'], dtype=np.float64).reshape(3)
+    axis_norm = np.linalg.norm(axis)
+    if axis_norm < 1e-12:
+      raise ValueError("symmetries_continuous axis must be non-zero")
+    axis = axis / axis_norm
+    offset = np.array(sym.get('offset', [0, 0, 0]), dtype=np.float64).reshape(3) * 0.001
+    for ang in np.arange(0.0, 360.0, float(rot_angle_discrete)):
+      tf = np.eye(4)
+      R_sym = Rotation.from_rotvec(axis * np.deg2rad(ang)).as_matrix()
+      tf[:3,:3] = R_sym
+      tf[:3,3] = (np.eye(3) - R_sym) @ offset
+      symmetry_tfs.append(tf)
   if len(symmetry_tfs)==0:
     symmetry_tfs = [np.eye(4)]
   symmetry_tfs = np.array(symmetry_tfs)
@@ -968,14 +981,13 @@ class OctreeManager:
     Return:
         ray_depths_in_out: traveling times, NOT the Z value; invalid will be zeros
     """
-    from mycuda import common
+    from bundlesdf.mycuda import common
     import kaolin
 
     ray_index, rays_pid, depth_in_out = kaolin.render.spc.unbatched_raytrace(self.octree,self.vox_point_all_levels,self.pyramids[0],self.exsum,rays_o,rays_d,level=level,return_depth=True,with_exit=True)
     if ray_index.size()[0] == 0:
-      pdb.set_trace()
-      print("[WARNING] batch has 0 intersections!!")
-      ray_depths_in_out = torch.zeros((rays_o.shape[0],1,2))
+      logging.warning("[OctreeManager.ray_trace] batch has 0 intersections")
+      ray_depths_in_out = torch.zeros((rays_o.shape[0],1,2), device=rays_o.device, dtype=rays_o.dtype)
       rays_pid = -torch.ones_like(rays_o[:, :1])
       rays_near = torch.zeros_like(rays_o[:, :1])
       rays_far = torch.zeros_like(rays_o[:, :1])

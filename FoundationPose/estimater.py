@@ -10,21 +10,25 @@
 from Utils import *
 from datareader import *
 import itertools
+import tempfile
 from learning.training.predict_score import *
 from learning.training.predict_pose_refine import *
 import yaml
 
 
 class FoundationPose:
-  def __init__(self, model_pts, model_normals, symmetry_tfs=None, mesh=None, scorer:ScorePredictor=None, refiner:PoseRefinePredictor=None, glctx=None, debug=0, debug_dir='/home/bowen/debug/novel_pose_debug/'):
+  def __init__(self, model_pts, model_normals, symmetry_tfs=None, mesh=None, scorer:ScorePredictor=None, refiner:PoseRefinePredictor=None, glctx=None, debug=0, debug_dir=None):
     self.gt_pose = None
     self.ignore_normal_flip = True
     self.debug = debug
-    self.debug_dir = debug_dir
-    os.makedirs(debug_dir, exist_ok=True)
+    self.debug_dir = debug_dir if debug_dir is not None else os.path.join(tempfile.gettempdir(), 'foundationpose_debug')
+    if self.debug > 0:
+      os.makedirs(self.debug_dir, exist_ok=True)
+
+    self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    self.pose_last = None   # Used for tracking; per the centered mesh (1, 4, 4)
 
     self.reset_object(model_pts, model_normals, symmetry_tfs=symmetry_tfs, mesh=mesh)
-    self.make_rotation_grid(min_n_views=40, inplane_step=60)
 
     self.glctx = glctx
 
@@ -38,17 +42,16 @@ class FoundationPose:
     else:
       self.refiner = PoseRefinePredictor()
 
-    self.pose_last = None   # Used for tracking; per the centered mesh
-
 
   def reset_object(self, model_pts, model_normals, symmetry_tfs=None, mesh=None):
+    if mesh is None or len(mesh.vertices) == 0:
+      raise ValueError("FoundationPose.reset_object requires a non-empty trimesh mesh")
     max_xyz = mesh.vertices.max(axis=0)
     min_xyz = mesh.vertices.min(axis=0)
     self.model_center = (min_xyz+max_xyz)/2
-    if mesh is not None:
-      self.mesh_ori = mesh.copy()
-      mesh = mesh.copy()
-      mesh.vertices = mesh.vertices - self.model_center.reshape(1,3)
+    self.mesh_ori = mesh.copy()
+    mesh = mesh.copy()
+    mesh.vertices = mesh.vertices - self.model_center.reshape(1,3)
 
     model_pts = mesh.vertices
     self.diameter = compute_mesh_diameter(model_pts=mesh.vertices, n_sample=10000)
@@ -60,34 +63,33 @@ class FoundationPose:
     pcd = pcd.voxel_down_sample(self.vox_size)
     self.max_xyz = np.asarray(pcd.points).max(axis=0)
     self.min_xyz = np.asarray(pcd.points).min(axis=0)
-    self.pts = torch.tensor(np.asarray(pcd.points), dtype=torch.float32, device='cuda')
-    self.normals = F.normalize(torch.tensor(np.asarray(pcd.normals), dtype=torch.float32, device='cuda'), dim=-1)
+    self.pts = torch.tensor(np.asarray(pcd.points), dtype=torch.float32, device=self.device)
+    self.normals = F.normalize(torch.tensor(np.asarray(pcd.normals), dtype=torch.float32, device=self.device), dim=-1)
     logging.info(f'self.pts:{self.pts.shape}')
     self.mesh_path = None
     self.mesh = mesh
-    if self.mesh is not None:
-      self.mesh_path = f'/tmp/{uuid.uuid4()}.obj'
-      self.mesh.export(self.mesh_path)
-    self.mesh_tensors = make_mesh_tensors(self.mesh)
+    self.mesh_tensors = make_mesh_tensors(self.mesh, device=self.device)
 
     if symmetry_tfs is None:
-      self.symmetry_tfs = torch.eye(4).float().cuda()[None]
+      self.symmetry_tfs = torch.eye(4, dtype=torch.float32, device=self.device)[None]
     else:
-      self.symmetry_tfs = torch.as_tensor(symmetry_tfs, device='cuda', dtype=torch.float)
+      self.symmetry_tfs = torch.as_tensor(symmetry_tfs, device=self.device, dtype=torch.float)
 
+    self.pose_last = None
+    self.make_rotation_grid(min_n_views=40, inplane_step=60)
     logging.info("reset done")
 
 
 
   def get_tf_to_centered_mesh(self):
-    tf_to_center = torch.eye(4, dtype=torch.float, device='cuda')
-    tf_to_center[:3,3] = -torch.as_tensor(self.model_center, device='cuda', dtype=torch.float)
+    tf_to_center = torch.eye(4, dtype=torch.float, device=self.device)
+    tf_to_center[:3,3] = -torch.as_tensor(self.model_center, device=self.device, dtype=torch.float)
     return tf_to_center
 
 
   def to_device(self, s='cuda:0'):
+    self.device = torch.device(s)
     for k in self.__dict__:
-      self.__dict__[k] = self.__dict__[k]
       if torch.is_tensor(self.__dict__[k]) or isinstance(self.__dict__[k], nn.Module):
         logging.info(f"Moving {k} to device {s}")
         self.__dict__[k] = self.__dict__[k].to(s)
@@ -120,7 +122,7 @@ class FoundationPose:
     rot_grid = mycpp.cluster_poses(30, 99999, rot_grid, self.symmetry_tfs.data.cpu().numpy())
     rot_grid = np.asarray(rot_grid)
     logging.info(f"after cluster, rot_grid:{rot_grid.shape}")
-    self.rot_grid = torch.as_tensor(rot_grid, device='cuda', dtype=torch.float)
+    self.rot_grid = torch.as_tensor(rot_grid, device=self.device, dtype=torch.float)
     logging.info(f"self.rot_grid: {self.rot_grid.shape}")
 
 
@@ -130,7 +132,7 @@ class FoundationPose:
     '''
     ob_in_cams = self.rot_grid.clone()
     center = self.guess_translation(depth=depth, mask=mask, K=K)
-    ob_in_cams[:,:3,3] = torch.tensor(center, device='cuda', dtype=torch.float).reshape(1,3)
+    ob_in_cams[:,:3,3] = torch.tensor(center, device=self.device, dtype=torch.float).reshape(1,3)
     return ob_in_cams
 
 
@@ -161,17 +163,21 @@ class FoundationPose:
     @pts: (N,3) np array, downsampled scene points
     '''
     set_seed(0)
+    self.pose_last = None
     logging.info('Welcome')
+
+    if self.debug >= 2 and self.debug_dir is not None:
+      os.makedirs(self.debug_dir, exist_ok=True)
 
     if self.glctx is None:
       if glctx is None:
-        self.glctx = dr.RasterizeCudaContext()
-        # self.glctx = dr.RasterizeGLContext()
+        self.glctx = dr.RasterizeCudaContext(self.device)
       else:
         self.glctx = glctx
 
-    depth = erode_depth(depth, radius=2, device='cuda')
-    depth = bilateral_filter_depth(depth, radius=2, device='cuda')
+    dev_str = str(self.device)
+    depth = erode_depth(depth, radius=2, device=dev_str)
+    depth = bilateral_filter_depth(depth, radius=2, device=dev_str)
 
     if self.debug>=2:
       xyz_map = depth2xyzmap(depth, K)
@@ -205,8 +211,8 @@ class FoundationPose:
     logging.info(f'poses:{poses.shape}')
     center = self.guess_translation(depth=depth, mask=ob_mask, K=K)
 
-    poses = torch.as_tensor(poses, device='cuda', dtype=torch.float)
-    poses[:,:3,3] = torch.as_tensor(center.reshape(1,3), device='cuda')
+    poses = torch.as_tensor(poses, device=self.device, dtype=torch.float)
+    poses[:,:3,3] = torch.as_tensor(center.reshape(1,3), device=self.device, dtype=torch.float)
 
     add_errs = self.compute_add_err_to_gt_pose(poses)
     logging.info(f"after viewpoint, add_errs min:{add_errs.min()}")
@@ -223,7 +229,7 @@ class FoundationPose:
     add_errs = self.compute_add_err_to_gt_pose(poses)
     logging.info(f"final, add_errs min:{add_errs.min()}")
 
-    ids = torch.as_tensor(scores).argsort(descending=True)
+    ids = torch.as_tensor(scores, device=self.device).argsort(descending=True)
     logging.info(f'sort ids:{ids}')
     scores = scores[ids]
     poses = poses[ids]
@@ -231,7 +237,7 @@ class FoundationPose:
     logging.info(f'sorted scores:{scores}')
 
     best_pose = poses[0]@self.get_tf_to_centered_mesh()
-    self.pose_last = poses[0]
+    self.pose_last = poses[0:1]
     self.best_id = ids[0]
 
     self.poses = poses
@@ -244,27 +250,30 @@ class FoundationPose:
     '''
     @poses: wrt. the centered mesh
     '''
-    return -torch.ones(len(poses), device='cuda', dtype=torch.float)
+    return -torch.ones(len(poses), device=self.device, dtype=torch.float)
 
 
-  def track_one(self, rgb, depth, K, iteration, extra={}):
+  def track_one(self, rgb, depth, K, iteration, extra=None):
     if self.pose_last is None:
       logging.info("Please init pose by register first")
-      raise RuntimeError
+      raise RuntimeError("Please init pose by register first")
+    if extra is None:
+      extra = {}
     logging.info("Welcome")
 
-    depth = torch.as_tensor(depth, device='cuda', dtype=torch.float)
-    depth = erode_depth(depth, radius=2, device='cuda')
-    depth = bilateral_filter_depth(depth, radius=2, device='cuda')
+    dev_str = str(self.device)
+    depth = torch.as_tensor(depth, device=self.device, dtype=torch.float)
+    depth = erode_depth(depth, radius=2, device=dev_str)
+    depth = bilateral_filter_depth(depth, radius=2, device=dev_str)
     logging.info("depth processing done")
 
-    xyz_map = depth2xyzmap_batch(depth[None], torch.as_tensor(K, dtype=torch.float, device='cuda')[None], zfar=np.inf)[0]
+    xyz_map = depth2xyzmap_batch(depth[None], torch.as_tensor(K, dtype=torch.float, device=self.device)[None], zfar=np.inf)[0]
 
     pose, vis = self.refiner.predict(mesh=self.mesh, mesh_tensors=self.mesh_tensors, rgb=rgb, depth=depth, K=K, ob_in_cams=self.pose_last.reshape(1,4,4).data.cpu().numpy(), normal_map=None, xyz_map=xyz_map, mesh_diameter=self.diameter, glctx=self.glctx, iteration=iteration, get_vis=self.debug>=2)
     logging.info("pose done")
     if self.debug>=2:
       extra['vis'] = vis
-    self.pose_last = pose
+    self.pose_last = pose.reshape(1,4,4)
     return (pose@self.get_tf_to_centered_mesh()).data.cpu().numpy().reshape(4,4)
 
 

@@ -63,7 +63,14 @@ class ModelRendererOffscreen:
 
   def clear_mesh_nodes(self):
     for n in self.mesh_nodes:
-      self.scene.remove_node(n)
+      if n in self.scene.nodes:
+        self.scene.remove_node(n)
+    self.mesh_nodes.clear()
+
+  def close(self):
+    if getattr(self, 'r', None) is not None:
+      self.r.delete()
+      self.r = None
 
 
   def render(self,mesh=None,ob_in_cvcam=None, get_normal=False):

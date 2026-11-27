@@ -16,7 +16,7 @@ import torch.distributed as dist
 from omegaconf import OmegaConf
 from tqdm import tqdm
 code_dir = os.path.dirname(os.path.realpath(__file__))
-sys.path.append(f'{code_dir}/../../../')
+sys.path.append(f'{code_dir}/../../')
 from learning.datasets.h5_dataset import *
 from learning.models.score_network import *
 from learning.datasets.pose_dataset import *
@@ -103,7 +103,7 @@ def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K, crop_rati
   normalAs = None
   normalBs = None
 
-  Ks = torch.as_tensor(K, dtype=torch.float).reshape(1,3,3).expand(len(rgbAs),3,3)
+  Ks = torch.as_tensor(K, dtype=torch.float, device='cuda').reshape(1,3,3).expand(len(rgbAs),3,3)
   mesh_diameters = torch.ones((len(rgbAs)), dtype=torch.float, device='cuda')*mesh_diameter
 
   pose_data = BatchPoseData(rgbAs=rgbAs, rgbBs=rgbBs, depthAs=depthAs, depthBs=depthBs, normalAs=normalAs, normalBs=normalBs, poseA=poseAs, xyz_mapAs=xyz_mapAs, tf_to_crops=tf_to_crops, Ks=Ks, mesh_diameters=mesh_diameters)
@@ -134,6 +134,8 @@ class ScorePredictor:
     if 'use_BN' not in self.cfg:
       self.cfg['use_BN'] = False
     if 'zfar' not in self.cfg:
+      self.cfg['zfar'] = np.inf
+    elif isinstance(self.cfg['zfar'], str) and 'inf' in self.cfg['zfar'].lower():
       self.cfg['zfar'] = np.inf
     if 'c_in' not in self.cfg:
       self.cfg['c_in'] = 4
@@ -183,14 +185,14 @@ class ScorePredictor:
       logging.info(f'pose_data.rgbAs.shape[0]: {pose_data.rgbAs.shape[0]}')
       ids = []
       scores = []
-      bs = pose_data.rgbAs.shape[0]
+      bs = min(pose_data.rgbAs.shape[0], 256)
       for b in range(0, pose_data.rgbAs.shape[0], bs):
         A = torch.cat([pose_data.rgbAs[b:b+bs].cuda(), pose_data.xyz_mapAs[b:b+bs].cuda()], dim=1).float()
         B = torch.cat([pose_data.rgbBs[b:b+bs].cuda(), pose_data.xyz_mapBs[b:b+bs].cuda()], dim=1).float()
         if pose_data.normalAs is not None:
-          A = torch.cat([A, pose_data.normalAs.cuda().float()], dim=1)
-          B = torch.cat([B, pose_data.normalBs.cuda().float()], dim=1)
-        with torch.cuda.amp.autocast(enabled=self.amp):
+          A = torch.cat([A, pose_data.normalAs[b:b+bs].cuda().float()], dim=1)
+          B = torch.cat([B, pose_data.normalBs[b:b+bs].cuda().float()], dim=1)
+        with torch.amp.autocast('cuda', enabled=self.amp):
           output = self.model(A, B, L=len(A))
         scores_cur = output["score_logit"].float().reshape(-1)
         ids.append(scores_cur.argmax()+b)

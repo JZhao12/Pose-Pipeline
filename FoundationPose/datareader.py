@@ -60,7 +60,9 @@ class YcbineoatReader:
     self.downscale = downscale
     self.zfar = zfar
     self.color_files = sorted(glob.glob(f"{self.video_dir}/rgb/*.png"))
-    self.K = np.loadtxt(f'{video_dir}/cam_K.txt').reshape(3,3)
+    self.K = np.loadtxt(os.path.join(video_dir, 'cam_K.txt')).reshape(3,3)
+    depth_scale_path = os.path.join(video_dir, 'depth_scale.txt')
+    self.depth_scale = float(np.loadtxt(depth_scale_path)) if os.path.exists(depth_scale_path) else 1e-3
     self.id_strs = []
     for color_file in self.color_files:
       id_str = os.path.basename(color_file).replace('.png','')
@@ -110,7 +112,10 @@ class YcbineoatReader:
     return color
 
   def get_mask(self,i):
-    mask = cv2.imread(self.color_files[i].replace('rgb','masks'),-1)
+    mask_path = os.path.join(self.video_dir, 'masks', f'{self.id_strs[i]}.png')
+    mask = cv2.imread(mask_path, -1)
+    if mask is None:
+      raise FileNotFoundError(f"Mask not found: {mask_path}")
     if len(mask.shape)==3:
       for c in range(3):
         if mask[...,c].sum()>0:
@@ -120,7 +125,11 @@ class YcbineoatReader:
     return mask
 
   def get_depth(self,i):
-    depth = cv2.imread(self.color_files[i].replace('rgb','depth'),-1)/1e3
+    depth_path = os.path.join(self.video_dir, 'depth', f'{self.id_strs[i]}.png')
+    raw = cv2.imread(depth_path, -1)
+    if raw is None:
+      raise FileNotFoundError(f"Depth not found: {depth_path}")
+    depth = raw * self.depth_scale
     depth = cv2.resize(depth, (self.W,self.H), interpolation=cv2.INTER_NEAREST)
     depth[(depth<0.001) | (depth>=self.zfar)] = 0
     return depth
@@ -132,16 +141,22 @@ class YcbineoatReader:
     return xyz_map
 
   def get_occ_mask(self,i):
-    hand_mask_file = self.color_files[i].replace('rgb','masks_hand')
+    hand_mask_file = os.path.join(self.video_dir, 'masks_hand', f'{self.id_strs[i]}.png')
     occ_mask = np.zeros((self.H,self.W), dtype=bool)
     if os.path.exists(hand_mask_file):
-      occ_mask = occ_mask | (cv2.imread(hand_mask_file,-1)>0)
+      m = cv2.imread(hand_mask_file,-1)
+      if m is not None:
+        m = cv2.resize((m > 0).astype(np.uint8), (self.W, self.H), interpolation=cv2.INTER_NEAREST).astype(bool)
+        occ_mask = occ_mask | m
 
-    right_hand_mask_file = self.color_files[i].replace('rgb','masks_hand_right')
+    right_hand_mask_file = os.path.join(self.video_dir, 'masks_hand_right', f'{self.id_strs[i]}.png')
     if os.path.exists(right_hand_mask_file):
-      occ_mask = occ_mask | (cv2.imread(right_hand_mask_file,-1)>0)
+      m = cv2.imread(right_hand_mask_file,-1)
+      if m is not None:
+        m = cv2.resize((m > 0).astype(np.uint8), (self.W, self.H), interpolation=cv2.INTER_NEAREST).astype(bool)
+        occ_mask = occ_mask | m
 
-    occ_mask = cv2.resize(occ_mask, (self.W,self.H), interpolation=cv2.INTER_NEAREST)
+    occ_mask = cv2.resize(occ_mask.astype(np.uint8), (self.W,self.H), interpolation=cv2.INTER_NEAREST)
 
     return occ_mask.astype(np.uint8)
 
@@ -157,6 +172,7 @@ class BopBaseReader:
     self.base_dir = base_dir
     self.resize = resize
     self.dataset_name = None
+    self.scene_ob_ids_dict = None
     self.color_files = sorted(glob.glob(f"{self.base_dir}/rgb/*"))
     if len(self.color_files)==0:
       self.color_files = sorted(glob.glob(f"{self.base_dir}/gray/*"))
@@ -166,7 +182,7 @@ class BopBaseReader:
     with open(f'{self.base_dir}/scene_camera.json','r') as ff:
       info = json.load(ff)
     for k in info:
-      self.K_table[f'{int(k):06d}'] = np.array(info[k]['cam_K']).reshape(3,3)
+      self.K_table[f'{int(k):06d}'] = np.array(info[k]['cam_K'], dtype=np.float64).reshape(3,3)
       self.bop_depth_scale = info[k]['depth_scale']
 
     if os.path.exists(f'{self.base_dir}/scene_gt.json'):
@@ -193,7 +209,7 @@ class BopBaseReader:
 
 
   def get_K(self, i_frame):
-    K = self.K_table[self.id_strs[i_frame]]
+    K = self.K_table[self.id_strs[i_frame]].astype(np.float64, copy=True)
     if self.resize!=1:
       K[:2,:2] *= self.resize
     return K
@@ -245,11 +261,10 @@ class BopBaseReader:
 
   def get_depth(self,i, filled=False):
     if filled:
-      depth_file = self.color_files[i].replace('rgb','depth_filled')
-      depth_file = f'{os.path.dirname(depth_file)}/0{os.path.basename(depth_file)}'
+      depth_file = os.path.join(self.base_dir, 'depth_filled', f'0{os.path.basename(self.color_files[i])}')
       depth = cv2.imread(depth_file,-1)/1e3
     else:
-      depth_file = self.color_files[i].replace('rgb','depth').replace('gray','depth')
+      depth_file = os.path.join(self.base_dir, 'depth', os.path.basename(self.color_files[i]))
       depth = cv2.imread(depth_file,-1)*1e-3*self.bop_depth_scale
     if self.resize!=1:
       depth = cv2.resize(depth, fx=self.resize, fy=self.resize, dsize=None, interpolation=cv2.INTER_NEAREST)
@@ -330,7 +345,8 @@ class BopBaseReader:
           gt_mask = cv2.imread(f'{self.base_dir}/mask_visib/{self.id_strs[i_frame]}_{i_k:06d}.png', -1).astype(bool)
           intersect = (gt_mask*mask).astype(bool)
           union = (gt_mask+mask).astype(bool)
-          iou = float(intersect.sum())/union.sum()
+          union_sum = float(union.sum())
+          iou = float(intersect.sum())/union_sum if union_sum > 0 else 0.0
           if iou>best_iou:
             best_iou = iou
             best_gt_mask = gt_mask
@@ -415,13 +431,15 @@ class LinemodReader(LinemodOcclusionReader):
 
 
   def get_gt_mesh_file(self, ob_id):
-    root = self.base_dir
-    while 1:
-      if os.path.exists(f'{root}/lm_models'):
-        mesh_dir = f'{root}/lm_models/models/obj_{ob_id:06d}.ply'
+    root = os.path.abspath(self.base_dir)
+    while True:
+      if os.path.exists(os.path.join(root, 'lm_models')):
+        mesh_dir = os.path.join(root, 'lm_models', 'models', f'obj_{ob_id:06d}.ply')
         break
-      else:
-        root = os.path.abspath(f'{root}/../')
+      parent = os.path.dirname(root)
+      if parent == root:
+        raise FileNotFoundError(f"Could not locate 'lm_models' above {self.base_dir}")
+      root = parent
     return mesh_dir
 
 

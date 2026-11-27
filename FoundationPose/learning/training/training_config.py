@@ -16,7 +16,7 @@ import torch
 
 
 @dataclass
-class TrainingConfig(omegaconf.dictconfig.DictConfig):
+class TrainingConfig:
     input_resize: tuple = (160, 160)
     normalize_xyz:Optional[bool] = True
     use_mask:Optional[bool] = False

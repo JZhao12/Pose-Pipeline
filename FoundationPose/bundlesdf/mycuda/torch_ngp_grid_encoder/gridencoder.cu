@@ -15,14 +15,17 @@
 #define CHECK_CUDA(x) TORCH_CHECK(x.device().is_cuda(), #x " must be a CUDA tensor")
 #define CHECK_CONTIGUOUS(x) TORCH_CHECK(x.is_contiguous(), #x " must be a contiguous tensor")
 #define CHECK_IS_INT(x) TORCH_CHECK(x.scalar_type() == at::ScalarType::Int, #x " must be an int tensor")
+#define CHECK_IS_FLOAT(x) TORCH_CHECK(x.scalar_type() == at::ScalarType::Float, #x " must be a float32 tensor")
 #define CHECK_IS_FLOATING(x) TORCH_CHECK(x.scalar_type() == at::ScalarType::Float || x.scalar_type() == at::ScalarType::Half || x.scalar_type() == at::ScalarType::Double, #x " must be a floating tensor")
 
 
-// just for compatability of half precision in AT_DISPATCH_FLOATING_TYPES_AND_HALF...
-static inline  __device__ at::Half atomicAdd(at::Half *address, at::Half val) {
-  // requires CUDA >= 10 and ARCH >= 70
-  // this is very slow compared to float or __half2, and never used.
-  //return atomicAdd(reinterpret_cast<__half*>(address), val);
+// half precision atomicAdd for C == 1 (requires CUDA >= 10 and ARCH >= 70)
+static inline __device__ at::Half atomicAdd(at::Half *address, at::Half val) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+  return at::Half(atomicAdd(reinterpret_cast<__half*>(address), static_cast<__half>(val)));
+#else
+  return at::Half(0.0f);
+#endif
 }
 
 
@@ -455,11 +458,13 @@ void grid_encode_forward(const at::Tensor inputs, const at::Tensor embeddings, c
     CHECK_CONTIGUOUS(outputs);
     CHECK_CONTIGUOUS(dy_dx);
 
-    CHECK_IS_FLOATING(inputs);
+    CHECK_IS_FLOAT(inputs);
     CHECK_IS_FLOATING(embeddings);
     CHECK_IS_INT(offsets);
     CHECK_IS_FLOATING(outputs);
     CHECK_IS_FLOATING(dy_dx);
+
+    if (B == 0 || L == 0) return;
 
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(
     embeddings.scalar_type(), "grid_encode_forward", ([&] {
@@ -485,12 +490,14 @@ void grid_encode_backward(const at::Tensor grad, const at::Tensor inputs, const 
     CHECK_CONTIGUOUS(grad_inputs);
 
     CHECK_IS_FLOATING(grad);
-    CHECK_IS_FLOATING(inputs);
+    CHECK_IS_FLOAT(inputs);
     CHECK_IS_FLOATING(embeddings);
     CHECK_IS_INT(offsets);
     CHECK_IS_FLOATING(grad_embeddings);
     CHECK_IS_FLOATING(dy_dx);
     CHECK_IS_FLOATING(grad_inputs);
+
+    if (B == 0 || L == 0) return;
 
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(
     grad.scalar_type(), "grid_encode_backward", ([&] {
