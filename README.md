@@ -62,6 +62,38 @@ Two hand-held sequences recorded with an Intel RealSense D435 at `640×480` (`te
   </tr>
 </table>
 
+### YCB-Video Full-Sequence Benchmark (Zero-GT)
+
+Evaluated on all **12 full video sequences** from [`ycbv_test_all.zip`](https://huggingface.co/datasets/bop-benchmark/ycbv/resolve/main/ycbv_test_all.zip) (`datasets/ycbv/test_all/`, `000048`–`000059`, **20,738 frames**, **98,567 object-frames**) using the default zero-GT pipeline (`python src/eval_bop_all.py --dataset_root datasets/ycbv --split test_all --mask_source cnos --render_video`):
+
+| Metric | Overall (12 Sequences &bull; 20,738 Frames &bull; 98,567 Object-Frames) |
+|---|---|
+| **Valid Rate** | **99.57%** (`98,147 / 98,567`) |
+| **`ADD-S@0.1d` Accuracy** | **95.84%** (`0.9584`) |
+| **Translation Error (Mean / Median)** | **9.88 mm** / **2.53 mm** |
+| **Rotation Error (Mean / Median)** | **7.34°** / **2.68°** |
+| **`ADD-S` Error (Mean / Median)** | **9.57 mm** / **3.19 mm** |
+
+<details>
+<summary><b>Per-scene breakdown (000048–000059)</b></summary>
+
+| Scene | Frames | Objects | Valid Rate | Trans Err (mm, Mean / Med) | Rot Err (deg, Mean / Med) | ADD-S (mm, Mean / Med) | `ADD-S@0.1d` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `000048` | 2,243 | 5 | 100.00% | 52.08 / 5.27 | 25.51 / 4.94 | 41.19 / 5.11 | 79.05% |
+| `000049` | 2,401 | 4 | 99.83% | 13.68 / 2.51 | 19.13 / 2.41 | 19.18 / 3.00 | 89.06% |
+| `000050` | 1,916 | 5 | 98.90% | 3.04 / 2.59 | 3.26 / 2.42 | 3.98 / 3.37 | 98.28% |
+| `000051` | 2,008 | 5 | 100.00% | 3.12 / 2.64 | 2.59 / 2.24 | 3.60 / 3.50 | 100.00% |
+| `000052` | 899 | 3 | 100.00% | 1.73 / 1.71 | 3.04 / 2.77 | 3.13 / 2.95 | 100.00% |
+| `000053` | 836 | 3 | 100.00% | 2.94 / 2.02 | 3.41 / 3.00 | 3.24 / 3.31 | 100.00% |
+| `000054` | 1,928 | 5 | 100.00% | 3.36 / 2.29 | 2.74 / 2.49 | 3.29 / 3.17 | 100.00% |
+| `000055` | 1,829 | 6 | 97.39% | 3.51 / 2.89 | 4.00 / 3.18 | 4.11 / 3.41 | 97.39% |
+| `000056` | 1,225 | 4 | 100.00% | 2.56 / 2.56 | 2.96 / 2.36 | 3.51 / 3.09 | 100.00% |
+| `000057` | 1,871 | 5 | 100.00% | 3.71 / 3.43 | 2.54 / 2.38 | 3.21 / 3.27 | 100.00% |
+| `000058` | 1,719 | 4 | 99.87% | 1.70 / 1.51 | 2.03 / 1.97 | 2.42 / 2.31 | 99.83% |
+| `000059` | 1,863 | 6 | 99.96% | 4.81 / 2.16 | 4.96 / 3.04 | 5.63 / 2.85 | 97.84% |
+
+</details>
+
 ---
 
 ## Quick Start
@@ -93,30 +125,44 @@ This writes `offline/<name>/masks/000000.png` (`0/255`). Note that `inference_pi
 
 ```bash
 python src/run_offline.py --testcase <name> \
-    --est_refine_iter 10 --track_refine_iter 3 --kf_scale 0.05 [--seed 0] [--no_vis]
+    --est_refine_iter 10 --track_refine_iter 3 --kf_scale 0.05 [--symmetry_file <path.json>] [--seed 0] [--no_vis]
 
 python src/run_offline_video.py --testcase <name> [--fps 30]
 ```
 
+- **Symmetry**: Automatically loads `offline/<name>/symmetry.json` if present, or overrides it via `--symmetry_file`; omitting symmetry preserves standard asymmetric tracking.
+- **Determinism**: `--seed` (default `0`) enforces deterministic initialization across runs (`CUBLAS_WORKSPACE_CONFIG=:4096:8`, `torch.use_deterministic_algorithms(True)`).
+- **Recovery**: Tracking loss (`NaN`), out-of-view re-entry, and large inter-frame jumps automatically trigger 2D-3D consistency gating, `ObjectTrack.reregister()`, and lazy `CnosReDetector` (`src/redetector.py`) when SAM 2.1 + DINOv3 weights are installed.
+
 ### 5. Run Multi-Object Tracking (Shared Sequence)
 
-Prepare one `offline/<name>/` directory per object containing the shared `rgb/`, `depth/`, `cam_K.txt`, `depth_scale.txt`, and each object's own `mesh/` and `masks/000000.png`:
+Prepare one `offline/<name>/` directory per object containing the shared `rgb/`, `depth/`, `cam_K.txt`, `depth_scale.txt`, and each object's own `mesh/` and `masks/000000.png` (plus optional `symmetry.json`):
 
 ```bash
 python src/run_offline_multi.py --testcases "<name_a>,<name_b>" \
-    --est_refine_iter 10 --track_refine_iter 3 --kf_scale 0.05 [--seed 0] [--no_vis]
+    --est_refine_iter 10 --track_refine_iter 3 --kf_scale 0.05 [--symmetry_files "<sym_a.json>,<sym_b.json>"] [--seed 0] [--no_vis]
 ```
+
+- `--symmetry_files` accepts a comma-separated list aligned with `--testcases` (an empty entry such as `"<sym_a.json>,"` falls back to `offline/<name>/symmetry.json` if present).
+- Single-object loss and recovery use isolated `Cutie.reinitialize_object()` + `reregister()` without disturbing sibling objects.
 
 ### 6. Run BOP / YCB-Video Evaluation
 
 ```bash
 python src/run_bop_multi.py --scene 000048 \
     --dataset_root datasets/ycbv --split test \
-    [--obj_ids 1,6] [--max_frames 20] [--mask_source cutie|gt] [--seed 0] [--no_vis]
+    [--obj_ids 1,6] [--max_frames 20] [--mask_source cutie|gt|cnos] [--seed 0] [--no_vis]
+
+# Batch multi-scene evaluation + video rendering + summary aggregation (eval_summary.json & bop_results.csv):
+python src/eval_bop_all.py --dataset_root datasets/ycbv --split test_all \
+    --mask_source cnos [--scenes 000048,000049] [--render_video --fps 30] [--resume]
 ```
 
-- `--mask_source cutie` (default): initializes Cutie from frame-0 ground-truth `mask_visib/` and propagates masks with Cutie for frames `1..N`.
-- `--mask_source gt`: skips Cutie entirely and uses ground-truth `mask_visib/` on every frame.
+- `--mask_source cutie` (default): initializes Cutie from ground-truth `mask_visib/` and propagates masks with Cutie for subsequent frames; instances absent from frame 0 are dynamically registered upon first appearance via lazy `CnosReDetector`.
+- `--mask_source gt`: skips Cutie entirely and uses ground-truth `mask_visib/` on every frame, including late-appearing instances absent from frame 0.
+- `--mask_source cnos`: **zero-GT mode** — never reads `scene_gt.json` or `mask_visib/` during inference (`BopScene(..., load_gt=False)`); initializes frame 0 and recovers lost/late-appearing objects via lazy `CnosReDetector` (discovering target objects from `--obj_ids`, `test_targets_bop19.json`, or `models/obj_*.ply`), and evaluates poses against `scene_gt.json` strictly post-inference via `load_gt_data()` when available.
+- `src/eval_bop_all.py` runs each scene in an isolated subprocess (guaranteeing clean CUDA/Cutie memory between scenes), optionally encodes `pose_vis.mp4` (`--render_video`), supports checkpointed restarts (`--resume`), and aggregates all scenes into `results/<prefix>summary/`.
+- Across large sparse keyframe jumps, 2D-3D consistency gating and `reregister()` automatically re-acquire poses.
 
 ### 7. Online Real-Time GUI
 
@@ -141,12 +187,12 @@ python src/run_online.py --replay offline/medbox_D435 --object medbox --fps 15 -
 
 | Path | Description | Tracked in Repo? |
 |---|---|---|
-| `src/` | Core offline & online tracking pipeline (`run_offline.py`, `run_offline_multi.py`, `run_bop_multi.py`, `run_offline_video.py`, `run_realsense.py`, `run_online.py`, `online/`, `redetector.py`, `VOT.py`, `multi_tracker.py`, `utils/`) | Yes |
+| `src/` | Core offline & online tracking pipeline (`run_offline.py`, `run_offline_multi.py`, `run_bop_multi.py`, `eval_bop_all.py`, `run_offline_video.py`, `run_realsense.py`, `run_online.py`, `online/`, `redetector.py`, `VOT.py`, `multi_tracker.py`, `utils/`) | Yes |
 | `tests/` | CPU unit tests, PySide6 offscreen GUI tests, and opt-in GPU / RealSense tests | Yes |
 | `docs/` | README figures (`docs/images/`) and CNOS patch (`docs/cnosv2_changes_vs_upstream_298d1f3.patch`) | Yes |
 | `assets/objects/` | Dedicated CAD object asset library for online mode (`<name>/mesh/mesh.obj`) | Layout README only |
 | `cache/` | Local rendered CNOS template and DINOv3 feature caches for online mode | **No** |
-| `FoundationPose/` | Vendored FoundationPose with local build fixes (PR #369, C++17, CUDA 12.8). NVIDIA non-commercial license | Yes (source only) |
+| `FoundationPose/` | Vendored FoundationPose with local build fixes (PR #369, C++17, CUDA 12.8) and deterministic `compute_mesh_diameter()` / `set_seed()`. NVIDIA non-commercial license | Yes (source only) |
 | `Cutie/` | Vendored Cutie video object segmentation | Yes (source only) |
 | `cnosv2/` | Vendored CNOS adapted to SAM 2.1 + DINOv3 for offline first-frame segmentation | Yes (source only) |
 | `cnosv2/sam2_repo/`, `cnosv2/dinov3_repo/` | Unmodified upstream SAM 2 and DINOv3 at pinned commits | **No** (clone during setup) |
@@ -262,18 +308,42 @@ offline/<name>/
 ├── masks/000000.png                    # Frame-0 binary mask (0/255); only frame 0 is needed
 ├── mesh/mesh.obj (+ .mtl, textures)    # Rigid object CAD model (in meters)
 ├── cam_K.txt                           # 3x3 color camera intrinsics matrix
-└── depth_scale.txt                     # Meters per depth unit (e.g. 0.001 for D435, 0.00025 for L515)
+├── depth_scale.txt                     # Meters per depth unit (e.g. 0.001 for D435, 0.00025 for L515)
+└── symmetry.json                       # Optional BOP-compatible symmetry metadata ("m" default, or "mm")
 ```
 
 Both depth (after multiplying by `depth_scale`) and mesh coordinates must be in **meters**.
+
+When `symmetry.json` (or `--symmetry_file` / `--symmetry_files`) is provided, it follows the BOP symmetry schema with an explicit unit field:
+- `"unit"`: `"m"` (default, meters) or `"mm"` (scales `symmetries_discrete` translation components and `symmetries_continuous` `offset` vectors by `1e-3`).
+- `"symmetries_discrete"`: list of `4×4` (or 16-element) rigid transformation matrices.
+- `"symmetries_continuous"`: list of `{"axis": [x, y, z], "offset": [x, y, z]}` entries (`offset` optional, defaults to `[0, 0, 0]`); discretized at `5°` steps into `symmetry_tfs` for `FoundationPose` and passed as `continuous_axes` to `KalmanFilter6D` to suppress spin-axis jitter.
+
+```json
+{
+  "unit": "m",
+  "symmetries_discrete": [
+    [
+      [-1, 0, 0, 0],
+      [ 0, 1, 0, 0],
+      [ 0, 0,-1, 0],
+      [ 0, 0, 0, 1]
+    ]
+  ],
+  "symmetries_continuous": [
+    { "axis": [0.0, 1.0, 0.0], "offset": [0.0, 0.0, 0.0] }
+  ]
+}
+```
 
 ### BOP Datasets (`datasets/<dataset>/<split>/<scene>/`)
 
 ```text
 datasets/ycbv/
-├── models/        obj_000001.ply + obj_000001.png, ..., models_info.json   (mm, textured)
-├── models_eval/   decimated meshes for ADD / ADD-S evaluation              (optional)
-└── test/<scene>/  rgb/, depth/, mask_visib/, scene_camera.json, scene_gt.json
+├── models/             obj_000001.ply + obj_000001.png, ..., models_info.json   (mm, textured)
+├── models_eval/        decimated meshes for ADD / ADD-S evaluation              (optional)
+├── test/<scene>/       BOP keyframe split (rgb/, depth/, mask_visib/, scene_camera.json, scene_gt.json)
+└── test_all/<scene>/   Full video sequences from ycbv_test_all.zip (000048–000059, 20,738 frames)
 ```
 
 ### Online Object Assets & Template Cache (`assets/objects/`, `cache/templates/`)
@@ -314,6 +384,16 @@ cache/templates/
 | `frame_ids.txt` | BOP `im_id` corresponding to each row of `pose.npy` |
 | `bop_results.csv` | Official BOP CSV (`scene_id,im_id,obj_id,score,R,t,time` with `t` in mm) |
 | `eval.json` | Per-frame and summary symmetry-aware translation error (mm), rotation error (deg), `ADD`, `ADD-S` (mm), and `acc_add_s_0.1d` |
+| `pose_vis.mp4`, `run.log` | Demo visualization video (`640×480@30fps` via `eval_bop_all.py --render_video`) and per-scene execution log |
+
+### Multi-Scene BOP Batch Summary (`results/<prefix>summary/`, default `results/ycbv_test_all_summary/`)
+
+| Artifact | Format & Content |
+|---|---|
+| `eval_summary.json` | Aggregated `overall`, per-`scenes`, and `per_object` metrics across all evaluated scenes |
+| `bop_results.csv` | Merged official BOP CSV across all scenes |
+
+> **Late-appearing BOP note (`run_bop_multi.py`):** Instances absent from frame 0 have `NaN` rows in `pose.npy` (and `-1 -1 0 0` in `bbox_2d.txt`, with `ob_in_cam/` and `bop_results.csv` entries omitted) prior to their first appearance.
 
 ---
 
@@ -325,26 +405,24 @@ Offline scripts keep `cnosv2/` decoupled by default (only lazily loaded when re-
 - `inference_pipeline.sh` runs `inference_custom.py` with `--stability_score_thresh 0.8`: SAM 2.1 (`sam2.1_hiera_l`, width resized to `640px`) extracts mask proposals, DINOv3 (`dinov3_vitl16` `x_norm_clstoken` on `CropResizePad(224)`) scores proposals by **Top-5 template cosine similarity**, filters `scores > 0.5`, and saves `masks/000000.png`.
 
 ### 2. Frame-0 Registration & Tracker Initialization (`src/`)
-- **3D Registration**: `FoundationPose.register()` erodes and bilateral-filters depth (`radius=2`), generates `252` initial hypotheses (`min_n_views=40` yields `42` subdivision-1 icosphere views × `6` `60°` in-plane rolls, clustered via `mycpp.cluster_poses`), seeds translation at the 2D mask center's median valid depth, runs `PoseRefinePredictor` (`--est_refine_iter 10`), and ranks candidates with `ScorePredictor` under deterministic seeding (`set_seed(0)` + `torch.use_deterministic_algorithms(True)`).
+- **3D Registration**: Runners invoke `configure_determinism(seed)` before dataset, predictor, and Cutie initialization, and `FoundationPose/Utils.py` uses a local seeded `compute_mesh_diameter(..., seed=0)` plus `set_seed(0)` (`torch.use_deterministic_algorithms(True)`). `FoundationPose.register()` erodes and bilateral-filters depth (`radius=2`), generates `252` initial hypotheses (`min_n_views=40` yields `42` subdivision-1 icosphere views × `6` `60°` in-plane rolls, clustered via `mycpp.cluster_poses`), seeds translation at the 2D mask center's median valid depth, runs `PoseRefinePredictor` (`--est_refine_iter 10`), and ranks candidates with `ScorePredictor`.
 - **2D Tracker**: `Cutie.initialize()` loads `cutie-base-mega.pth` directly with `max_internal_size=-1` and background threshold `cutie_seg_threshold=0.1` (merging multi-object masks into labels `1..K`).
 - **Coordinate Frame Contract**: Internally, `FoundationPose.pose_last` and `KalmanFilter6D` operate in the **centered mesh frame** (mesh vertices shifted by `(min_xyz + max_xyz) / 2`). Outputs returned to callers and saved to disk are transformed to the **original mesh frame** via `pose_centered @ get_tf_to_centered_mesh()`.
 
 ### 3. Per-Frame Tracking Loop & 12-D Error-State Kalman Filter
 For each frame `t >= 1`:
-1. **`KF.predict()` (`src/utils/kalman_filter_6d.py`)**: Advances the 12-D nominal state `[t, log(R), v_t, w]` (`dt = 1.0`). Translation uses constant velocity (`vel_alpha_t = 1.0`), whereas rotation uses a random walk (`vel_alpha_rot = 0.0`) with left-perturbation `SO(3)` error covariance to prevent spin-axis jitter on near-symmetric objects.
+1. **`KF.predict()` (`src/utils/kalman_filter_6d.py`)**: Advances the 12-D nominal state `[t, log(R), v_t, w]` (`dt = 1.0`). Translation uses constant velocity (`vel_alpha_t = 1.0`), whereas rotation uses a random walk (`vel_alpha_rot = 0.0`) with left-perturbation `SO(3)` error covariance. When `continuous_axes` is non-empty, `KalmanFilter6D` projects body-frame symmetry subspaces into the camera frame (`P_par = R @ P_par_obj @ R.T`) with tight process std (`0.3°`) and high measurement std (`max(15°, 10 * kf_scale * meas_std_rot)`) to suppress spin-axis jitter while keeping orthogonal tilt responsive; `ObjectTrack.track()` syncs `est.pose_last` and returns the KF-filtered pose.
 2. **2D Mask & Box Extraction**:
-   - Single-object (`run_offline.py` &rarr; `Cutie.track()`): applies a **`5×5` morphological erosion** (`erosion_size=5, iterations=1`, falling back to raw foreground if eroded empty) to trim boundary bleed before computing `[x, y, w, h]`.
+   - Single-object (`run_offline.py` &rarr; `Cutie.track_with_mask()`): applies a **`5×5` morphological erosion** (`erosion_size=5, iterations=1`, falling back to raw foreground if eroded empty) to trim boundary bleed before computing `[x, y, w, h]`, and retains the foreground binary mask for 2D-3D consistency checks.
    - Multi-object & BOP (`run_offline_multi.py`, `run_bop_multi.py`): calls `mask_to_bbox()` (`cv2.boundingRect`) **without** morphological erosion (or skips Cutie when `--mask_source gt`).
 3. **`KF.update_from_xy()`**: When the 2D box is valid (not `[-1, -1, 0, 0]`), back-projects the box center `(u, v)` at the predicted depth `tz` with noise `xy_std = 0.02 * max(|tz|, 1e-2)`.
-4. **`FoundationPose.track_one()`**: Seeded directly from the updated KF mean (`est.pose_last`), runs depth erosion/bilateral filtering and `PoseRefinePredictor` (`--track_refine_iter 3`). **The saved 6-DoF pose is the refiner output; the Kalman filter supplies its initial seed.**
+4. **`FoundationPose.track_one()`**: Seeded directly from the updated KF mean (`est.pose_last`), runs depth erosion/bilateral filtering and `PoseRefinePredictor` (`--track_refine_iter 3`). Without continuous symmetry axes, the saved pose is the refiner output; with `continuous_axes`, `ObjectTrack.track()` returns the KF-filtered pose.
 5. **`KF.update()`**: Performs a full 6-D Joseph-form `SO(3)` measurement update (`--kf_scale 0.05` scales `meas_std_t=0.06 m` and `meas_std_rot=10.0°` down to `~3 mm` / `0.5°`).
 
-### 4. Failure & Occlusion Recovery (`src/multi_tracker.py`)
-If the KF seed or refiner output fails `is_plausible_pose` (non-finite entry or `tz` outside `(0.05, 10.0)` m) or `track_one` raises a non-OOM `RuntimeError`:
-- Restores `est.pose_last` to the last valid centered pose (`pose_last_valid`).
-- Restores the last valid pose mean and **zeros the 6-D velocity/angular-velocity components (`kf_mean[6:12] = 0.0`)** to prevent blind drift.
-- Inflates covariance via `kf.predict()` and clamps element-wise variances to `max_var = [0.25]*3 + [1.0]*3 + [0.05]*3 + [0.25]*3` while preserving correlation structure.
-- Emits `NaN` in `pose.npy` (no `ob_in_cam/*.txt` file) and logs a warning once at `30` consecutive lost frames (`LOST_WARN_FRAMES = 30`).
+### 4. Failure, Occlusion & Large-Jump Recovery (`src/multi_tracker.py`, `src/redetector.py`, `src/VOT.py`)
+- **Invalid-Input Fast-Exit**: If `bbox_2d` is `[-1, -1, 0, 0]`, `obj_mask` is empty, or fewer than `4` valid depth pixels fall inside `obj_mask`, `ObjectTrack.track()` skips `track_one()`, restores `pose_last_valid`, zeros the 6-D velocity/angular-velocity components (`kf_mean[6:12] = 0.0`), clamps covariance (`max_var = [0.25]*3 + [1.0]*3 + [0.05]*3 + [0.25]*3`), emits `NaN` in `pose.npy`, and logs a warning once at `LOST_WARN_FRAMES = 30`.
+- **2D-3D Consistency & Large-Jump Gating**: When `obj_mask` is available, `ObjectTrack.track()` checks pre-refinement depth/projected-bbox consistency and post-refinement depth, projected bbox, and CUDA `nvdiffrast` silhouette IoU / rendered depth; on severe mismatch, large jump, or post-loss recovery, it invokes `ObjectTrack.reregister()` and arbitrates via `ScorePredictor` + geometric consistency (preserving `KalmanFilter6D` `continuous_axes` across resets).
+- **Lazy 2D Re-detection & Isolated Multi-Object Reset**: Prolonged tracking loss, out-of-view re-entry, or late-appearing frame-0-absent BOP instances trigger on-demand `CnosReDetector` (`src/redetector.py` — in-memory `pyrender` templates + SAM 2.1 + DINOv3, throttled to every 5 frames after 10 consecutive misses), followed by `Cutie.reinitialize_object(frame, obj_id, mask)` (`delete_objects([obj_id])` + single-object `step`) so sibling tracked objects remain undisturbed.
 
 ### 5. Online Real-Time Pipeline (`src/online/`, `src/run_online.py`)
 - **Decoupled Two-Thread Execution**: `FrameSource` (`RealSenseSource` with metric `depth_scale`, or `OfflineReplaySource`) runs on a dedicated capture thread updating a single-slot latest-frame buffer so live preview stays smooth with zero queue lag; a single GPU/EGL worker thread serializes all CNOS, `pyrender`, Cutie, and FoundationPose work to avoid CUDA/Hydra/nvdiffrast thread contention.
@@ -364,6 +442,7 @@ python -m pytest -q -p no:cacheprovider tests/ --ignore=tests/test_gpu_smoke.py 
 PP_GPU_TESTS=1 python -m pytest -q -p no:cacheprovider tests/
 ```
 
+- **Milestone unit & regression suites**: `tests/test_determinism.py` (cross-run determinism & seeded `compute_mesh_diameter`), `tests/test_symmetry_offline.py` (`offline/<name>/symmetry.json` schema/units & spin-axis jitter suppression), `tests/test_redetection_recovery.py` (`Cutie` mask/reinit, 2D-3D gating, `reregister()`, lazy `CnosReDetector`), `tests/test_cnos_bop_zero_gt.py` (zero-GT `BopScene(load_gt=False)` isolation, `--mask_source cnos` inference without GT files, and `eval_bop_all` aggregation), `tests/test_tier5_adversarial.py` (white-box adversarial & edge-case regressions), and `tests/test_e2e_requirements.py` (4-tier opaque-box E2E suite covering R1–R5).
 - **Offline GPU smoke (`tests/test_gpu_smoke.py`)**: Builds an isolated temporary sandbox, runs 6 frames of single- and multi-object tracking without modifying `results/`, and exercises 4 keyframes of `run_bop_multi.py` (`--mask_source cutie` and `gt`) if `datasets/ycbv/test/000048` is present.
 - **Online CPU / Offscreen GUI (`tests/test_online_cpu.py`)**: Covers `assets/objects/` discovery & fingerprinting, `OfflineReplaySource` metric depth & pause/step semantics, CNOS filtering guards & namespace isolation, backend state machine / occlusion recovery / singleton reuse, and PySide6 offscreen GUI lifecycle (`QT_QPA_PLATFORM=offscreen`).
 - **Online GPU & RealSense (`tests/test_online_gpu.py`)**: End-to-end verification of 42-view rendering/caching + in-memory CNOS segmentation, full-stack online tracking + hot object switching, live Intel RealSense metric depth capture, and PySide6 + GPU coexistence.
@@ -372,27 +451,28 @@ PP_GPU_TESTS=1 python -m pytest -q -p no:cacheprovider tests/
 
 ## Known Limitations
 
-- **No re-detection after loss**: Tracking loss emits `NaN` and keeps retrying from the recovered KF state; objects that exit and re-enter the camera frustum are not automatically re-registered.
-- **Depth & frame-0 mask requirements**: Depth and CAD meshes must be metric, and poses outside `0.05 < tz < 10.0` m are rejected as implausible.
-- **Symmetry ambiguity**: Near-rotationally symmetric objects can still exhibit spin-axis jitter (`run_bop_multi.py` passes `models_info.json` `symmetry_tfs` to FoundationPose, whereas `offline/` sequences have no symmetry metadata).
-- **Hardware-scoped determinism**: `run_offline.py`, `run_offline_multi.py`, and `run_bop_multi.py` configure `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `torch.use_deterministic_algorithms(True, warn_only=False)`, and `--seed` (default `0`, with `FoundationPose.register()` internally calling `set_seed(0)`), yielding repeatable poses across runs on a fixed GPU/CUDA/driver stack; cross-architecture floating-point differences may still occur.
-- **Multi-object & BOP constraints**: `run_offline_multi.py` requires identical `cam_K.txt` (`atol=1e-3`), `depth_scale.txt` (`atol=1e-9`), and frame counts across testcases, and writes `pose_visualization/` only under the first testcase. `run_bop_multi.py` treats sparse BOP keyframes as `dt = 1` steps and tracks only instances present in frame 0 `scene_gt.json`.
+- **Re-detection & large-jump recovery boundaries**: Tracking loss (`NaN`, empty mask, or `< 4` valid depth pixels), out-of-view re-entry, and large inter-frame jumps are automatically recovered via 2D-3D consistency gating, `ObjectTrack.reregister()`, lazy `CnosReDetector` (`src/redetector.py`), and isolated `Cutie.reinitialize_object()`. Re-detection requires `cnosv2` SAM 2.1 + DINOv3 weights (gracefully returns `{}` and emits `NaN` if checkpoints are missing), is throttled to every 5 frames after 10 consecutive misses, requires `>= 4` valid depth pixels inside the mask, and may not trigger jump re-registration on pure in-plane rotations whose 2D bbox/silhouette and depth barely change.
+- **Depth & plausibility bounds**: Depth and CAD meshes must be metric (`m`), frames with `< 4` valid depth pixels inside the mask emit `NaN`, and poses outside `0.05 < tz < 10.0` m are rejected as implausible.
+- **Symmetry ambiguity & jitter suppression**: Both `offline/` (`symmetry.json` or `--symmetry_file` / `--symmetry_files`) and `run_bop_multi.py` (`models_info.json`) pass `symmetry_tfs` to `FoundationPose` and `continuous_axes` to `KalmanFilter6D` for anisotropic spin-axis jitter suppression (preserving backward-compatible behavior when omitted). Absolute spin angle around a continuous symmetry axis remains physically unobservable, `symmetries_continuous` defaults to `5°` discretization, and discrete symmetries rely on `FoundationPose` scorer disambiguation.
+- **Hardware-scoped determinism**: `run_offline.py`, `run_offline_multi.py`, and `run_bop_multi.py` configure `configure_determinism(seed)` (`CUBLAS_WORKSPACE_CONFIG=:4096:8`, `torch.use_deterministic_algorithms(True, warn_only=False)`, `--seed` default `0`) and deterministic local-RNG `compute_mesh_diameter()` in `FoundationPose/Utils.py` (`FoundationPose.register()` internally calls `set_seed(0)`, and `CnosReDetector` uses `_run_with_det_fallback` `warn_only=True` around non-deterministic ops), yielding bit-wise repeatable poses across runs on a fixed GPU/CUDA/driver stack; cross-architecture floating-point differences may still occur.
+- **Multi-object & BOP constraints**: `run_offline_multi.py` requires identical `cam_K.txt` (`atol=1e-3`), `depth_scale.txt` (`atol=1e-9`), and frame counts across testcases, and writes `pose_visualization/` only under the first testcase. `run_bop_multi.py` dynamically registers late-appearing instances absent from frame 0 and recovers across large sparse keyframe jumps, while still treating sparse BOP keyframes as `dt = 1` steps in `KalmanFilter6D`.
 
 ---
 
 ## License
 
-Pipeline code (`src/`, `tests/`, `docs/`) is released under the [MIT License](LICENSE). Vendored components retain their upstream licenses:
+Pipeline code (`src/`, `tests/`, `docs/`) is released under the [MIT License](LICENSE). Vendored components and optional dependencies retain their upstream licenses:
 
 | Component | License |
 |---|---|
-| **FoundationPose** | NVIDIA Source Code License — **non-commercial** (research & evaluation only) |
+| **FoundationPose** (`nvdiffrast`) | NVIDIA Source Code License — **non-commercial** (research & evaluation only) |
 | **Cutie** | MIT |
-| **CNOS** | MIT |
-| **SAM 2** | Apache 2.0 |
-| **DINOv3** | DINOv3 License (Meta); gated weights |
+| **CNOS (`cnosv2/`)** | MIT (used for optional frame-0 preprocessing & lazy `CnosReDetector`) |
+| **SAM 2 / SAM 2.1** | Apache 2.0 (optional `cc_torch` postprocessing BSD-3-Clause, disabled by default) |
+| **DINOv3** | DINOv3 License (Meta Platforms); gated weights, §1(b)(ii) requires research publication acknowledgement |
+| **PySide6** *(optional online GUI)* | LGPL-3.0 (`src/run_online.py` only) |
 
-Because FoundationPose is licensed non-commercially, the combined pipeline is restricted to non-commercial use unless FoundationPose is replaced.
+Because FoundationPose (and `nvdiffrast`) is licensed non-commercially, the combined pipeline is restricted to non-commercial use unless FoundationPose is replaced.
 
 ## Acknowledgements
 
@@ -400,6 +480,7 @@ Built upon
 [CNOS](https://github.com/nv-nguyen/cnos),
 [FoundationPose](https://github.com/NVlabs/FoundationPose),
 [FoundationPose++](https://github.com/teal024/FoundationPose-plus-plus),
-[SAM 2](https://github.com/facebookresearch/sam2),
-[DINOv3](https://github.com/facebookresearch/dinov3), and
-[Cutie](https://github.com/hkchengrex/Cutie).
+[SAM 2 / SAM 2.1](https://github.com/facebookresearch/sam2),
+[DINOv3](https://github.com/facebookresearch/dinov3),
+[Cutie](https://github.com/hkchengrex/Cutie), and the
+[BOP Toolkit](https://github.com/thodan/bop_toolkit) format specification (`models_info.json` / `symmetry.json` schema and `ADD` / `ADD-S` metrics).

@@ -29,7 +29,7 @@ import numpy as np
 import torch
 
 from utils.pose_utils import (
-    LOST_BBOX, is_valid_bbox, mask_to_bbox, read_depth_m, validate_tracking_params, configure_determinism,
+    LOST_BBOX, is_valid_bbox, mask_to_bbox, read_depth_m, normalize_binary_mask, validate_tracking_params, configure_determinism,
 )
 from utils.bop_utils import (
     BopScene, GtInstance, build_label_mask, load_models_info, load_bop_mesh, symmetry_tfs_from_info,
@@ -69,6 +69,49 @@ def _to_py(x):
     return x
 
 
+def _discover_cnos_instances(dataset_root: str, models_dir: str, scene_id: int, obj_ids=None):
+    """在零 GT 模式下解析目标物体列表（不使用 scene_gt.json / mask_visib/）。"""
+    instances = []
+    if obj_ids:
+        wanted = list(dict.fromkeys(int(o) for o in obj_ids))
+        for oid in wanted:
+            mesh_path = os.path.join(models_dir, f"obj_{oid:06d}.ply")
+            if os.path.isfile(mesh_path):
+                instances.append(GtInstance(inst_idx=0, obj_id=oid, R=np.eye(3), t=np.full(3, np.nan)))
+            else:
+                logging.warning(f"obj_id={oid} 缺少模型 {mesh_path}，将被忽略")
+        return instances
+
+    targets_path = os.path.join(dataset_root, "test_targets_bop19.json")
+    if os.path.isfile(targets_path):
+        with open(targets_path, "r") as f:
+            targets = json.load(f)
+        counts = {}
+        for row in targets:
+            if int(row.get("scene_id", -1)) == int(scene_id):
+                oid = int(row["obj_id"])
+                cnt = max(1, int(row.get("inst_count", 1)))
+                counts[oid] = max(counts.get(oid, 0), cnt)
+        for oid in sorted(counts):
+            mesh_path = os.path.join(models_dir, f"obj_{oid:06d}.ply")
+            if os.path.isfile(mesh_path):
+                for inst_idx in range(counts[oid]):
+                    instances.append(GtInstance(inst_idx=inst_idx, obj_id=oid, R=np.eye(3), t=np.full(3, np.nan)))
+            else:
+                logging.warning(f"test_targets_bop19 中的 obj_id={oid} 缺少模型 {mesh_path}，将被忽略")
+        if instances:
+            return instances
+
+    if os.path.isdir(models_dir):
+        for fn in sorted(os.listdir(models_dir)):
+            if fn.startswith("obj_") and fn.endswith(".ply"):
+                stem = fn[4:-4]
+                if stem.isdigit():
+                    oid = int(stem)
+                    instances.append(GtInstance(inst_idx=0, obj_id=oid, R=np.eye(3), t=np.full(3, np.nan)))
+    return instances
+
+
 def pose_track(
         dataset_root: str,
         scene_name: str,
@@ -88,12 +131,12 @@ def pose_track(
     if show_vis and sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         logging.warning("未检测到 DISPLAY，自动关闭 cv2 窗口（等价于 --no_vis）")
         show_vis = False
-    if mask_source not in ("cutie", "gt"):
-        raise ValueError(f"mask_source 必须是 cutie 或 gt，收到 {mask_source}")
+    if mask_source not in ("cutie", "gt", "cnos"):
+        raise ValueError(f"mask_source 必须是 cutie、gt 或 cnos，收到 {mask_source}")
     configure_determinism(seed)
 
     # 1. 场景、模型、评测点云
-    scene = BopScene(os.path.join(dataset_root, split, scene_name))
+    scene = BopScene(os.path.join(dataset_root, split, scene_name), load_gt=(mask_source != "cnos"))
     frame_ids = list(scene.frame_ids)
     if max_frames and max_frames > 0:
         frame_ids = frame_ids[:max_frames]
@@ -109,34 +152,39 @@ def pose_track(
         logging.warning(f"{models_dir}/models_info.json 缺失：按无对称处理，且不计算 ADD(-S) 精度阈值")
         models_info = {}
 
-    # 2. 首帧真值实例 + 后续帧新出现物体占位 → 要追踪的物体
-    first_id = frame_ids[0]
-    instances = scene.gt(first_id)
-    if obj_ids:
-        wanted = list(dict.fromkeys(int(o) for o in obj_ids))
-        wanted_set = set(wanted)
-        instances = [inst for inst in instances if inst.obj_id in wanted_set]
-        present_ids = {inst.obj_id for inst in instances}
-        for oid in wanted:
-            if oid not in present_ids:
-                mesh_path = os.path.join(models_dir, f"obj_{oid:06d}.ply")
-                if os.path.isfile(mesh_path):
-                    logging.info(f"首帧 {first_id} 没有物体 {oid}，将在其后续出现时动态注册")
-                    instances.append(GtInstance(inst_idx=0, obj_id=oid, R=np.eye(3), t=np.full(3, np.nan)))
-                else:
-                    logging.warning(f"首帧 {first_id} 没有物体 {oid} 且缺少模型 {mesh_path}，将被忽略")
+    # 2. 目标物体列表（cnos 模式严禁读取 scene_gt.json）
+    if mask_source == "cnos":
+        instances = _discover_cnos_instances(dataset_root, models_dir, scene.scene_id, obj_ids=obj_ids)
+        if not instances:
+            raise RuntimeError(f"场景 {scene_name} 在 cnos 模式下没有可追踪的物体（检查 --obj_ids、test_targets_bop19.json 与 models/）")
     else:
-        present_ids = {inst.obj_id for inst in instances}
-        for late_fid in frame_ids[1:]:
-            for inst in scene.gt(late_fid):
-                if inst.obj_id not in present_ids:
-                    mesh_path = os.path.join(models_dir, f"obj_{inst.obj_id:06d}.ply")
+        first_id = frame_ids[0]
+        instances = scene.gt(first_id)
+        if obj_ids:
+            wanted = list(dict.fromkeys(int(o) for o in obj_ids))
+            wanted_set = set(wanted)
+            instances = [inst for inst in instances if inst.obj_id in wanted_set]
+            present_ids = {inst.obj_id for inst in instances}
+            for oid in wanted:
+                if oid not in present_ids:
+                    mesh_path = os.path.join(models_dir, f"obj_{oid:06d}.ply")
                     if os.path.isfile(mesh_path):
-                        present_ids.add(inst.obj_id)
-                        logging.info(f"首帧 {first_id} 缺少物体 {inst.obj_id}（见于帧 {late_fid}），将保留占位并动态注册")
-                        instances.append(GtInstance(inst_idx=0, obj_id=inst.obj_id, R=np.eye(3), t=np.full(3, np.nan)))
-    if not instances:
-        raise RuntimeError(f"场景 {scene_name} 没有可追踪的实例（检查 scene_gt.json 与 --obj_ids）")
+                        logging.info(f"首帧 {first_id} 没有物体 {oid}，将在其后续出现时动态注册")
+                        instances.append(GtInstance(inst_idx=0, obj_id=oid, R=np.eye(3), t=np.full(3, np.nan)))
+                    else:
+                        logging.warning(f"首帧 {first_id} 没有物体 {oid} 且缺少模型 {mesh_path}，将被忽略")
+        else:
+            present_ids = {inst.obj_id for inst in instances}
+            for late_fid in frame_ids[1:]:
+                for inst in scene.gt(late_fid):
+                    if inst.obj_id not in present_ids:
+                        mesh_path = os.path.join(models_dir, f"obj_{inst.obj_id:06d}.ply")
+                        if os.path.isfile(mesh_path):
+                            present_ids.add(inst.obj_id)
+                            logging.info(f"首帧 {first_id} 缺少物体 {inst.obj_id}（见于帧 {late_fid}），将保留占位并动态注册")
+                            instances.append(GtInstance(inst_idx=0, obj_id=inst.obj_id, R=np.eye(3), t=np.full(3, np.nan)))
+        if not instances:
+            raise RuntimeError(f"场景 {scene_name} 没有可追踪的实例（检查 scene_gt.json 与 --obj_ids）")
 
     obj_count = {}
     for inst in instances:
@@ -153,7 +201,7 @@ def pose_track(
     refiner = PoseRefinePredictor()
     glctx = dr.RasterizeCudaContext()
     tracker_2D = None
-    if mask_source == "cutie":
+    if mask_source in ("cutie", "cnos"):
         from VOT import Cutie
         tracker_2D = Cutie()
 
@@ -213,21 +261,36 @@ def pose_track(
             depth = read_depth_m(scene.depth_path(fid), scene.depth_scale_m(fid))   # 米
             vis_color = color.copy()
 
-            # 本帧每个实例的真值（按 obj_id + 最近邻匹配且去重，避免同类多实例错配）
-            matched = []
-            used_inst_idxs = set()
-            for k, inst in enumerate(instances):
-                g = scene.find_instance(
-                    fid, inst.obj_id, inst.inst_idx,
-                    ref_t=last_gt_t[k], exclude_inst_idxs=used_inst_idxs,
-                )
-                if g is not None:
-                    used_inst_idxs.add(g.inst_idx)
-                    last_gt_t[k] = g.t.copy()
-                matched.append(g)
+            # 本帧每个实例的真值（cnos 推理阶段严禁读取 scene_gt.json，仅在推理后评测）
+            if mask_source != "cnos":
+                matched = []
+                used_inst_idxs = set()
+                for k, inst in enumerate(instances):
+                    g = scene.find_instance(
+                        fid, inst.obj_id, inst.inst_idx,
+                        ref_t=last_gt_t[k], exclude_inst_idxs=used_inst_idxs,
+                    )
+                    if g is not None:
+                        used_inst_idxs.add(g.inst_idx)
+                        last_gt_t[k] = g.t.copy()
+                    matched.append(g)
+            else:
+                matched = [None] * n_obj
 
             # --- 2D mask ---
-            if i == 0 or mask_source == "gt":
+            if mask_source == "cnos" and i == 0:
+                label = np.zeros(color.shape[:2], dtype=np.uint8)
+                det_masks = _get_redetector().detect(color, list(range(1, n_obj + 1)), meshes_by_id, cam_K=K)
+                for obj_id in range(1, n_obj + 1):
+                    det_mask = det_masks.get(obj_id)
+                    if det_mask is not None and np.any(det_mask):
+                        m = normalize_binary_mask(det_mask, color.shape[:2])
+                        if np.any(m):
+                            label[m] = obj_id
+                if tracker_2D is not None and np.any(label > 0):
+                    tracker_2D.initialize(color, init_info={"mask": label})
+                    tracker_2D_initialized = True
+            elif i == 0 or mask_source == "gt":
                 label = build_label_mask(scene, fid, matched, shape=color.shape[:2])
                 if i == 0 and tracker_2D is not None and np.any(label > 0):
                     tracker_2D.initialize(color, init_info={"mask": label})
@@ -284,13 +347,15 @@ def pose_track(
 
                 poses_frame[k] = pose
 
-            # --- Cutie 模式下选择性批量重检测 / 首现注册 ---
-            if i > 0 and mask_source == "cutie" and lost_ids:
+            # --- Cutie / CNOS 模式下选择性批量重检测 / 首现注册 ---
+            if i > 0 and mask_source in ("cutie", "cnos") and lost_ids:
                 det_masks = _get_redetector().detect(color, lost_ids, meshes_by_id, cam_K=K)
                 for obj_id in lost_ids:
                     det_mask = det_masks.get(obj_id)
                     if det_mask is not None and np.any(det_mask):
-                        det_bin = np.asarray(det_mask) > 0
+                        det_bin = normalize_binary_mask(det_mask, color.shape[:2])
+                        if not np.any(det_bin):
+                            continue
                         k = obj_id - 1
                         if not registered[k]:
                             try:
@@ -357,6 +422,40 @@ def pose_track(
         add_errs = [e[:total_frames] for e in add_errs]
         adds_errs = [e[:total_frames] for e in adds_errs]
 
+    # 4b. CNOS 模式严格在推理全部完成后再读取 GT 进行评测（存在 scene_gt.json 时）
+    if mask_source == "cnos" and scene.load_gt_data():
+        last_gt_t_eval = [np.full(3, np.nan) for _ in range(n_obj)]
+        for i, fid in enumerate(frame_ids):
+            used_inst_idxs = set()
+            frame_matched = [None] * n_obj
+            valid_indices = [k for k in range(n_obj) if np.all(np.isfinite(pose_seqs[k][i]))]
+            invalid_indices = [k for k in range(n_obj) if not np.all(np.isfinite(pose_seqs[k][i]))]
+            for k in valid_indices + invalid_indices:
+                inst = instances[k]
+                pose = pose_seqs[k][i]
+                ref_t = pose[:3, 3] if np.all(np.isfinite(pose)) else last_gt_t_eval[k]
+                g = scene.find_instance(
+                    fid, inst.obj_id, inst.inst_idx,
+                    ref_t=ref_t, exclude_inst_idxs=used_inst_idxs,
+                )
+                if g is not None:
+                    used_inst_idxs.add(g.inst_idx)
+                    last_gt_t_eval[k] = g.t.copy()
+                frame_matched[k] = g
+
+            for k in range(n_obj):
+                gt_inst = frame_matched[k]
+                if gt_inst is not None:
+                    n_frames_gt[k] += 1
+                    pose = pose_seqs[k][i]
+                    if np.all(np.isfinite(pose)):
+                        T_gt = gt_inst.pose()
+                        t_e, r_e = pose_errors(pose, T_gt, sym_tfs_list[k])
+                        t_errs[k][i] = t_e * 1000.0
+                        r_errs[k][i] = float(np.rad2deg(r_e))
+                        add_errs[k][i] = add_error(pose, T_gt, eval_pts[k]) * 1000.0
+                        adds_errs[k][i] = adds_error(pose, T_gt, eval_pts[k]) * 1000.0
+
     # 5. 保存结果与评测
     objects_eval = {}
     for k, name in enumerate(names):
@@ -420,8 +519,8 @@ if __name__ == "__main__":
                         help="结果目录，默认 results/<dataset>_<scene>")
     parser.add_argument("--obj_ids", type=str, default="", help="只追踪这些 obj_id，逗号分隔；默认首帧全部实例")
     parser.add_argument("--max_frames", type=int, default=0, help="只处理前 N 帧，0 为全部")
-    parser.add_argument("--mask_source", type=str, default="cutie", choices=["cutie", "gt"],
-                        help="后续帧的 2D mask 来源：cutie 追踪，或 gt 直接用真值 mask_visib")
+    parser.add_argument("--mask_source", type=str, default="cutie", choices=["cutie", "gt", "cnos"],
+                        help="2D mask 来源：cutie（首帧 GT 初始化后 Cutie 追踪），gt（逐帧真值），cnos（全序列零 GT，CNOS 首帧初始化与重检测）")
     parser.add_argument("--est_refine_iter", type=int, default=10)
     parser.add_argument("--track_refine_iter", type=int, default=3)
     parser.add_argument("--kf_scale", type=float, default=0.05)

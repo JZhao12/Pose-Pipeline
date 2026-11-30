@@ -41,20 +41,17 @@ class GtInstance:
 class BopScene:
     """一个 BOP 测试场景目录（test/<scene_id>/）。帧号用 scene_camera.json 的整数 im_id。"""
 
-    def __init__(self, scene_dir):
+    def __init__(self, scene_dir, load_gt: bool = True):
         self.scene_dir = os.path.abspath(scene_dir)
         if not os.path.isdir(self.scene_dir):
             raise FileNotFoundError(f"场景目录不存在：{self.scene_dir}")
         self.scene_id = int(os.path.basename(self.scene_dir))
         with open(os.path.join(self.scene_dir, "scene_camera.json"), "r") as f:
             self._camera = {int(k): v for k, v in json.load(f).items()}
-        gt_path = os.path.join(self.scene_dir, "scene_gt.json")
-        if os.path.exists(gt_path):
-            with open(gt_path, "r") as f:
-                self._gt = {int(k): v for k, v in json.load(f).items()}
-        else:
-            logging.warning(f"{self.scene_dir} 没有 scene_gt.json，无法注册首帧也无法评测")
-            self._gt = {}
+        self._gt = {}
+        self.gt_loaded = False
+        if load_gt:
+            self.load_gt_data()
 
         all_ids = sorted(self._camera.keys())
         self.frame_ids = [fid for fid in all_ids if os.path.exists(self.rgb_path(fid))]
@@ -63,6 +60,18 @@ class BopScene:
             logging.warning(f"{self.scene_dir}: scene_camera.json 有 {n_missing} 帧缺少 rgb 图像，已跳过")
         if not self.frame_ids:
             raise FileNotFoundError(f"{self.scene_dir}/rgb/ 下没有与 scene_camera.json 对应的图像")
+
+    def load_gt_data(self) -> bool:
+        gt_path = os.path.join(self.scene_dir, "scene_gt.json")
+        if os.path.exists(gt_path):
+            with open(gt_path, "r") as f:
+                self._gt = {int(k): v for k, v in json.load(f).items()}
+            self.gt_loaded = True
+        else:
+            logging.warning(f"{self.scene_dir} 没有 scene_gt.json，无法注册首帧也无法评测")
+            self._gt = {}
+            self.gt_loaded = False
+        return self.gt_loaded
 
     # ---------- 路径 ----------
     def rgb_path(self, frame_id):
@@ -186,8 +195,19 @@ def symmetry_tfs_from_info(info, rot_step_deg=5.0):
 
     tfs = [np.eye(4)]
     if info and info.get("symmetries_discrete"):
-        for s in np.asarray(info["symmetries_discrete"], dtype=np.float64).reshape(-1, 4, 4):
-            s = s.copy()
+        disc = info["symmetries_discrete"]
+        if not isinstance(disc, list):
+            raise ValueError("symmetries_discrete 必须为列表")
+        for item in disc:
+            try:
+                arr = np.asarray(item, dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"symmetries_discrete 项无法转换为浮点矩阵：{item!r}") from exc
+            if arr.shape not in ((4, 4), (16,)) or not np.all(np.isfinite(arr)):
+                raise ValueError(
+                    f"symmetries_discrete 项必须为有限 4x4 或 16 元素矩阵，收到 shape={arr.shape}"
+                )
+            s = arr.reshape(4, 4).copy()
             s[:3, 3] *= 1e-3
             tfs.append(s)
     if info and info.get("symmetries_continuous"):
@@ -199,7 +219,10 @@ def symmetry_tfs_from_info(info, rot_step_deg=5.0):
             if not isinstance(sym, dict) or "axis" not in sym:
                 raise ValueError(f"symmetries_continuous 项必须包含 axis：{sym!r}")
             axis = np.asarray(sym["axis"], dtype=np.float64).reshape(3)
-            offset = np.asarray(sym.get("offset", [0, 0, 0]), dtype=np.float64).reshape(3) * 1e-3
+            raw_offset = sym.get("offset", [0, 0, 0])
+            if raw_offset is None:
+                raw_offset = [0, 0, 0]
+            offset = np.asarray(raw_offset, dtype=np.float64).reshape(3) * 1e-3
             if not np.all(np.isfinite(axis)) or np.linalg.norm(axis) < 1e-12:
                 raise ValueError("symmetries_continuous 的 axis 为零向量或非有限值")
             if not np.all(np.isfinite(offset)):
