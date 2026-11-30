@@ -343,26 +343,7 @@ class ObjectTrack:
         reg_iters = int(est_refine_iter) if est_refine_iter is not None else int(getattr(self, "_last_est_refine_iter", 5))
         if self.fail_count > 0 and bin_mask is not None:
             logging.info(f"frame {frame_id} {self.name}: 从连续失败 ({self.fail_count} 帧) 恢复，触发 reregister")
-            saved_fail = self.fail_count
-            saved_pose_valid = self.pose_last_valid.detach().clone() if self.pose_last_valid is not None else None
-            pose_rec = self.reregister(color, depth, K, bin_mask, iteration=reg_iters)
-            if pose_rec is not None:
-                cent_rec = to_numpy_mat(self.est.pose_last)
-                sil_iou_r, sil_cov_r, render_derr_r = self._render_consistency(
-                    cent_rec, K, depth_arr, bin_mask, d_med
-                )
-                if render_derr_r is not None and (
-                    (sil_iou_r < 0.55 and sil_cov_r < 0.65)
-                    or render_derr_r > max(0.04, 0.35 * diam)
-                ):
-                    logging.warning(
-                        f"frame {frame_id} {self.name}: 恢复候选 2D-3D 几何不匹配 "
-                        f"(sil_iou={sil_iou_r:.3f}, sil_cov={sil_cov_r:.3f}, derr={render_derr_r:.4f})，拒绝并保持 NaN"
-                    )
-                    self.pose_last_valid = saved_pose_valid
-                    self.fail_count = saved_fail
-                    return self._handle_track_failure(kf_prev, pose_last_prev, frame_id)
-            return pose_rec
+            return self.reregister(color, depth, K, bin_mask, iteration=reg_iters)
 
         kf_mean, kf_cov = kf_prev
         # 1. 预测到本帧（先在 update_from_xy 之前评估 2D-3D 跳变，避免被跳变框拉偏后再误判为正常）
@@ -460,6 +441,8 @@ class ObjectTrack:
                 saved_pose_last = self.est.pose_last.detach().clone() if torch.is_tensor(self.est.pose_last) else None
                 saved_pose_valid = self.pose_last_valid.detach().clone() if self.pose_last_valid is not None else None
                 saved_fail = self.fail_count
+                _raw_prev_mb = getattr(self, "_prev_mask_bbox", None)
+                saved_prev_mb = list(_raw_prev_mb) if _raw_prev_mb is not None else None
 
                 pose_reg = self.reregister(color, depth, K, bin_mask, iteration=reg_iters)
                 if pose_reg is not None:
@@ -506,6 +489,7 @@ class ObjectTrack:
                             )
                             self.pose_last_valid = saved_pose_valid
                             self.fail_count = saved_fail
+                            self._prev_mask_bbox = saved_prev_mb
                             return self._handle_track_failure(kf_prev, pose_last_prev, frame_id)
                         logging.info(
                             f"frame {frame_id} {self.name}: 2D-3D 跳变门控接受 reregister 位姿 "
@@ -519,6 +503,7 @@ class ObjectTrack:
                 self.pose_last_valid = saved_pose_valid
                 self.fail_count = saved_fail
                 self.kf_state = saved_kf_state
+                self._prev_mask_bbox = saved_prev_mb
                 if mask_jump_severe and render_derr_t is not None and (
                     (sil_iou_t < 0.55 and sil_cov_t < 0.65)
                     or render_derr_t > max(0.04, 0.35 * diam)

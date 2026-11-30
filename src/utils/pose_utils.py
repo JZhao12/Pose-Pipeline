@@ -22,7 +22,18 @@ def configure_determinism(seed: int = 0) -> int:
 
     建议在任何 CUDA/cuBLAS 初始化前尽早调用；返回规范化后的整数 seed。
     """
-    seed = int(seed)
+    if isinstance(seed, bool):
+        raise ValueError(f"seed 必须为 [0, 2**32 - 1] 内的整数，不能为 bool：{seed!r}")
+    try:
+        seed_int = int(seed)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"seed 必须为 [0, 2**32 - 1] 内的整数，收到 {seed!r}") from exc
+    if isinstance(seed, float) and not seed.is_integer():
+        raise ValueError(f"seed 必须为整数，收到 {seed!r}")
+    if not (0 <= seed_int <= 2**32 - 1):
+        raise ValueError(f"seed 必须在 [0, 2**32 - 1] 内，收到 {seed!r}")
+    seed = seed_int
+
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     os.environ.setdefault("PYTHONHASHSEED", str(seed))
 
@@ -140,6 +151,26 @@ def read_mask(path):
     return (m > 0).astype(np.uint8)
 
 
+def normalize_binary_mask(mask, target_shape) -> np.ndarray:
+    """将掩码压缩多余单维并按 INTER_NEAREST 对齐到 target_shape=(H, W)，返回 H×W bool 数组。"""
+    h, w = int(target_shape[0]), int(target_shape[1])
+    m = np.asarray(mask)
+    if m.ndim > 2:
+        m = np.squeeze(m)
+    if m.ndim == 3:
+        m = np.any(m > 0, axis=-1) if m.shape[2] <= 4 else np.any(m > 0, axis=0)
+    elif m.ndim != 2:
+        raise ValueError(f"mask 必须可规范化为 2D，实际 shape={np.asarray(mask).shape}")
+    m_bin = m > 0
+    if m_bin.shape != (h, w):
+        m_bin = cv2.resize(
+            m_bin.astype(np.uint8),
+            (w, h),
+            interpolation=cv2.INTER_NEAREST,
+        ) > 0
+    return m_bin
+
+
 def check_sequence_dir(video_dir):
     """运行前检查 testcase 目录结构，缺什么就报什么，返回 (rgb 文件数)。"""
     if not os.path.isdir(video_dir):
@@ -255,8 +286,11 @@ def load_offline_symmetry(
         axis_unit = axis / norm
         continuous_axes.append(axis_unit)
 
+        raw_offset = sym.get("offset", [0.0, 0.0, 0.0])
+        if raw_offset is None:
+            raw_offset = [0.0, 0.0, 0.0]
         try:
-            offset = np.asarray(sym.get("offset", [0.0, 0.0, 0.0]), dtype=np.float64)
+            offset = np.asarray(raw_offset, dtype=np.float64)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"symmetries_continuous 的 offset 无效：{sym.get('offset')!r}") from exc
         if offset.shape != (3,) or not np.all(np.isfinite(offset)):

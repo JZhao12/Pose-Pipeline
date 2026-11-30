@@ -30,7 +30,7 @@ from VOT import Cutie
 from multi_tracker import ObjectTrack
 from utils.pose_utils import (
     LOST_BBOX, is_valid_bbox, mask_to_bbox,
-    read_depth_m, read_mask, check_sequence_dir, validate_tracking_params,
+    read_depth_m, read_mask, normalize_binary_mask, check_sequence_dir, validate_tracking_params,
     configure_determinism, load_offline_symmetry,
 )
 
@@ -117,6 +117,7 @@ def pose_track(
 
             if i == 0:
                 init_mask = read_mask(os.path.join(video_dir, "masks", frame_filename))   # 0/1 标签图
+                init_mask = normalize_binary_mask(init_mask, color.shape[:2]).astype(np.uint8)
                 pose = track.register(color, depth, cam_K, init_mask, est_refine_iter)
                 bbox_2d = tracker_2D.initialize(
                     color, init_info={"mask": init_mask},
@@ -139,12 +140,13 @@ def pose_track(
                         det_masks = _get_redetector().detect(color, [1], meshes_by_id, cam_K=cam_K)
                         det_mask = det_masks.get(1)
                         if det_mask is not None and np.any(det_mask):
-                            det_bin = np.asarray(det_mask) > 0
-                            pose = track.reregister(color, depth, cam_K, det_bin, est_refine_iter)
-                            if pose is not None:
-                                tracker_2D.reinitialize_object(color, obj_id=1, mask=det_bin)
-                                bbox_2d = mask_to_bbox(det_bin)
-                                miss_streak = 0
+                            det_bin = normalize_binary_mask(det_mask, color.shape[:2])
+                            if np.any(det_bin):
+                                pose = track.reregister(color, depth, cam_K, det_bin, est_refine_iter)
+                                if pose is not None:
+                                    tracker_2D.reinitialize_object(color, obj_id=1, mask=det_bin)
+                                    bbox_2d = mask_to_bbox(det_bin)
+                                    miss_streak = 0
 
             bbox_seq[i] = np.asarray(bbox_2d, dtype=np.int64)
             vis_color = color

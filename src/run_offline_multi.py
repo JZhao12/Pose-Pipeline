@@ -30,7 +30,7 @@ import trimesh
 from VOT import Cutie
 from utils.pose_utils import (
     LOST_BBOX, is_valid_bbox, mask_to_bbox,
-    read_depth_m, read_mask, check_sequence_dir, validate_tracking_params,
+    read_depth_m, read_mask, normalize_binary_mask, check_sequence_dir, validate_tracking_params,
     configure_determinism, load_offline_symmetry,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr
@@ -214,14 +214,15 @@ def pose_track(
                 for obj_id in lost_ids:
                     det_mask = det_masks.get(obj_id)
                     if det_mask is not None and np.any(det_mask):
-                        det_bin = np.asarray(det_mask) > 0
-                        idx = obj_id - 1
-                        pose_rec = tracks[idx].reregister(color, depth, cam_K, det_bin, est_refine_iter)
-                        if pose_rec is not None:
-                            tracker_2D.reinitialize_object(color, obj_id=obj_id, mask=det_bin)
-                            poses_frame[idx] = pose_rec
-                            bboxes_frame[idx] = mask_to_bbox(det_bin)
-                            miss_streaks[idx] = 0
+                        det_bin = normalize_binary_mask(det_mask, color.shape[:2])
+                        if np.any(det_bin):
+                            idx = obj_id - 1
+                            pose_rec = tracks[idx].reregister(color, depth, cam_K, det_bin, est_refine_iter)
+                            if pose_rec is not None:
+                                tracker_2D.reinitialize_object(color, obj_id=obj_id, mask=det_bin)
+                                poses_frame[idx] = pose_rec
+                                bboxes_frame[idx] = mask_to_bbox(det_bin)
+                                miss_streaks[idx] = 0
 
             # --- 保存与可视化 ---
             for idx, tr in enumerate(tracks):
