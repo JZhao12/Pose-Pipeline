@@ -170,3 +170,26 @@ def test_reinitialize_object_rejects_invalid_inputs():
         cutie.reinitialize_object(frame, 1, np.ones((8, 8), dtype=bool))
     with pytest.raises(ValueError):
         cutie.reinitialize_object(frame, 1, np.ones((16, 16, 3), dtype=bool))
+
+
+def test_reset_supports_new_mock_instance():
+    cutie = Cutie.__new__(Cutie)
+    cutie.cutie = types.SimpleNamespace(cfg={"dummy": True})
+
+    created = []
+
+    class _FakeCore:
+        def __init__(self, model, cfg=None):
+            self.model = model
+            self.cfg = cfg
+            self.max_internal_size = -1
+            created.append(self)
+
+    cutie._inference_core_cls = _FakeCore
+    cutie.reset()
+    assert cutie.cutie_processor is created[-1]
+    assert cutie.cutie_processor.max_internal_size == 480
+
+    cutie.max_internal_size = 320
+    cutie.reset()
+    assert cutie.cutie_processor.max_internal_size == 320

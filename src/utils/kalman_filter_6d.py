@@ -25,6 +25,11 @@ import numpy as np
 import scipy.linalg
 from scipy.spatial.transform import Rotation
 
+try:
+    from config import DEFAULT_KF_DT_MAX_S, DEFAULT_KF_DT_MIN_S, DEFAULT_KF_NOMINAL_DT_S
+except ImportError:
+    from src.config import DEFAULT_KF_DT_MAX_S, DEFAULT_KF_DT_MIN_S, DEFAULT_KF_NOMINAL_DT_S
+
 
 class KalmanFilter6D:
 
@@ -48,8 +53,12 @@ class KalmanFilter6D:
             continuous_axes: np.ndarray | None = None,
             sym_axis_meas_std_rad: float | None = None,
             sym_axis_proc_std_rad: float | None = None,
+            nominal_dt_s: float = DEFAULT_KF_NOMINAL_DT_S,
     ):
         ndim, dt = 6, 1.0
+        self.nominal_dt_s = float(nominal_dt_s)
+        if not np.isfinite(self.nominal_dt_s) or self.nominal_dt_s <= 0.0:
+            raise ValueError("nominal_dt_s 必须为有限正数")
         # 状态转移 F（12x12）：位姿 += α·速度；速度 ← α·速度（α=1 为匀速模型，α=0 为随机游走）
         alphas = [vel_alpha_t] * 3 + [vel_alpha_rot] * 3
         self._motion_mat = np.eye(2 * ndim)
@@ -62,7 +71,7 @@ class KalmanFilter6D:
         self._update_mat_xy[0, 0] = 1.0
         self._update_mat_xy[1, 1] = 1.0
 
-        self.measurement_noise_scale = float(measurement_noise_scale)
+        self._measurement_noise_scale = float(measurement_noise_scale)
         self.vel_alpha_t = vel_alpha_t
         self.vel_alpha_rot = vel_alpha_rot
         self.proc_std_t = proc_std_t
@@ -77,7 +86,7 @@ class KalmanFilter6D:
         self.init_std_vt = init_std_vt
         self.init_std_w = init_std_w
 
-        if not np.isfinite(self.measurement_noise_scale) or self.measurement_noise_scale <= 0:
+        if not np.isfinite(self._measurement_noise_scale) or self._measurement_noise_scale <= 0:
             raise ValueError("measurement_noise_scale 必须为有限正数")
         if not (0.0 <= vel_alpha_t <= 1.0 and 0.0 <= vel_alpha_rot <= 1.0):
             raise ValueError("vel_alpha_* 必须在 [0, 1] 内")
@@ -94,14 +103,13 @@ class KalmanFilter6D:
         else:
             self.sym_axis_proc_std_rad = float(np.deg2rad(0.3))
 
+        self._sym_axis_meas_std_explicit = sym_axis_meas_std_rad is not None
         if sym_axis_meas_std_rad is not None:
             self.sym_axis_meas_std_rad = float(sym_axis_meas_std_rad)
             if not np.isfinite(self.sym_axis_meas_std_rad) or self.sym_axis_meas_std_rad <= 0.0:
                 raise ValueError("sym_axis_meas_std_rad 必须为有限正数")
         else:
-            self.sym_axis_meas_std_rad = float(
-                max(np.deg2rad(15.0), 10.0 * self.measurement_noise_scale * self.meas_std_rot)
-            )
+            self.sym_axis_meas_std_rad = self._compute_default_sym_axis_meas_std()
 
         self._sym_proj_obj = None
         self.continuous_axes = np.zeros((0, 3), dtype=np.float64)
@@ -125,6 +133,24 @@ class KalmanFilter6D:
                     self._sym_proj_obj = self._symmetrize(basis.T @ basis)
                     self.continuous_axes = unit_axes
 
+    def _compute_default_sym_axis_meas_std(self) -> float:
+        return float(
+            max(np.deg2rad(15.0), 10.0 * self._measurement_noise_scale * self.meas_std_rot)
+        )
+
+    @property
+    def measurement_noise_scale(self) -> float:
+        return self._measurement_noise_scale
+
+    @measurement_noise_scale.setter
+    def measurement_noise_scale(self, value: float) -> None:
+        v = float(value)
+        if not np.isfinite(v) or v <= 0.0:
+            raise ValueError("measurement_noise_scale 必须为有限正数")
+        self._measurement_noise_scale = v
+        if not getattr(self, "_sym_axis_meas_std_explicit", False):
+            self.sym_axis_meas_std_rad = self._compute_default_sym_axis_meas_std()
+
     @property
     def has_continuous_axes(self) -> bool:
         return self._sym_proj_obj is not None
@@ -142,7 +168,8 @@ class KalmanFilter6D:
 
     @staticmethod
     def _depth_scale(mean):
-        return max(abs(float(mean[2])), 1e-2)
+        z = float(mean[2])
+        return max(abs(z), 1e-2) if np.isfinite(z) else 1e-2
 
     def residual(self, mean, measurement):
         """观测 ⊟ 名义状态：[t_m - t, Log(R_m R^{-1})]，旋转部分为切空间小量。"""
@@ -160,12 +187,25 @@ class KalmanFilter6D:
         return new_mean
 
     def _gain(self, covariance, update_mat, projected_cov):
-        """K = P Hᵀ S⁻¹，用 Cholesky 求解。"""
-        chol_factor, lower = scipy.linalg.cho_factor(
-            self._symmetrize(projected_cov), lower=True, check_finite=False
-        )
-        return scipy.linalg.cho_solve(
-            (chol_factor, lower), np.dot(covariance, update_mat.T).T, check_finite=False).T
+        """K = P Hᵀ S⁻¹，优先 Cholesky 求解，失正定时自动对角正则或最小二乘兜底。"""
+        S = self._symmetrize(projected_cov)
+        rhs = np.dot(covariance, update_mat.T).T
+        if not np.all(np.isfinite(S)) or not np.all(np.isfinite(rhs)):
+            return np.zeros((covariance.shape[0], projected_cov.shape[0]), dtype=np.float64)
+        try:
+            chol_factor, lower = scipy.linalg.cho_factor(S, lower=True, check_finite=False)
+            return scipy.linalg.cho_solve((chol_factor, lower), rhs, check_finite=False).T
+        except scipy.linalg.LinAlgError:
+            eye_s = np.eye(S.shape[0], dtype=np.float64)
+            for jitter in (1e-9, 1e-6, 1e-3):
+                try:
+                    chol_factor, lower = scipy.linalg.cho_factor(
+                        S + jitter * eye_s, lower=True, check_finite=False
+                    )
+                    return scipy.linalg.cho_solve((chol_factor, lower), rhs, check_finite=False).T
+                except scipy.linalg.LinAlgError:
+                    continue
+            return np.linalg.lstsq(S + 1e-3 * eye_s, rhs, rcond=None)[0].T
 
     @staticmethod
     def _symmetrize(cov):
@@ -175,31 +215,63 @@ class KalmanFilter6D:
     def initiate(self, measurement):
         """用首帧 6D 位姿 [t, rotvec] 初始化，速度置零。"""
         measurement = np.asarray(measurement, dtype=np.float64).reshape(6)
+        if not np.all(np.isfinite(measurement)):
+            raise ValueError(f"KF initiate 收到非有限观测值：{measurement}")
         mean = np.r_[measurement, np.zeros(6)]
         std = ([self.init_std_t] * 3 + [self.init_std_rot] * 3 +
                [self.init_std_vt] * 3 + [self.init_std_w] * 3)
         return mean, np.diag(np.square(std))
 
-    def predict(self, mean, covariance):
-        """预测：t += α_t·v_t；R ← Exp(α_r·w) R；速度按 α 衰减。"""
+    def predict(self, mean, covariance, dt_s: float | None = None):
+        """预测：支持按真实帧间隔 dt_s 缩放步长与过程噪声；dt_s=None 时退化为经典 1 帧步长。
+
+        当 dt_s 显著大于正常帧间隔（如丢帧/卡顿）时自动钳位步长并衰减速度外推，避免平移过冲。
+        """
         mean = np.asarray(mean, dtype=np.float64)
-        a_t, a_r = self.vel_alpha_t, self.vel_alpha_rot
+        if dt_s is None:
+            step = 1.0
+            a_t, a_r = self.vel_alpha_t, self.vel_alpha_rot
+            motion_mat = self._motion_mat
+        else:
+            dt_val = float(dt_s)
+            if not np.isfinite(dt_val) or dt_val <= 0.0:
+                dt_val = self.nominal_dt_s
+            dt_clamped = float(np.clip(dt_val, DEFAULT_KF_DT_MIN_S, DEFAULT_KF_DT_MAX_S))
+            step = dt_clamped / self.nominal_dt_s
+            # 长停顿（>0.25s）时速度额外衰减，避免按停顿前速度暴力外推
+            pause_damp = 0.0 if dt_val > 0.5 else (1.0 if dt_val <= DEFAULT_KF_DT_MAX_S else max(0.0, 1.0 - (dt_val - DEFAULT_KF_DT_MAX_S) / 0.25))
+            a_t = (self.vel_alpha_t ** step) * pause_damp
+            a_r = (self.vel_alpha_rot ** step) * pause_damp
+            motion_mat = np.eye(12, dtype=np.float64)
+            for i in range(3):
+                motion_mat[i, 6 + i] = a_t * step
+                motion_mat[6 + i, 6 + i] = a_t
+            for i in range(3, 6):
+                motion_mat[i, 6 + i] = a_r * step
+                motion_mat[6 + i, 6 + i] = a_r
+
         new_mean = mean.copy()
-        new_mean[0:3] = mean[0:3] + a_t * mean[6:9]
-        new_mean[3:6] = (self._rot(a_r * mean[9:12]) * self._rot(mean[3:6])).as_rotvec()
+        new_mean[0:3] = mean[0:3] + (a_t * step) * mean[6:9]
+        d_rot = self._rot((a_r * step) * mean[9:12])
+        new_mean[3:6] = (d_rot * self._rot(mean[3:6])).as_rotvec()
         new_mean[6:9] = a_t * mean[6:9]
         new_mean[9:12] = a_r * mean[9:12]
+        if a_r > 0.0:
+            if motion_mat is self._motion_mat:
+                motion_mat = motion_mat.copy()
+            motion_mat[3:6, 3:6] = d_rot.as_matrix()
 
-        std = ([self.proc_std_t] * 3 + [self.proc_std_rot] * 3 +
-               [self.proc_std_vt] * 3 + [self.proc_std_w] * 3)
+        noise_scale = float(np.sqrt(max(step, 0.25)))
+        std = ([self.proc_std_t * noise_scale] * 3 + [self.proc_std_rot * noise_scale] * 3 +
+               [self.proc_std_vt * noise_scale] * 3 + [self.proc_std_w * noise_scale] * 3)
         motion_cov = np.diag(np.square(std))
         if self._sym_proj_obj is not None:
             P_par, P_perp = self._sym_projectors(new_mean)
             motion_cov[3:6, 3:6] = (
-                (self.proc_std_rot ** 2) * P_perp
-                + (self.sym_axis_proc_std_rad ** 2) * P_par
+                ((self.proc_std_rot * noise_scale) ** 2) * P_perp
+                + ((self.sym_axis_proc_std_rad * noise_scale) ** 2) * P_par
             )
-        new_cov = np.linalg.multi_dot((self._motion_mat, covariance, self._motion_mat.T)) + motion_cov
+        new_cov = np.linalg.multi_dot((motion_mat, covariance, motion_mat.T)) + motion_cov
         return new_mean, self._symmetrize(new_cov)
 
     def _meas_cov(self, mean=None):
@@ -235,12 +307,15 @@ class KalmanFilter6D:
 
     def update(self, mean, covariance, measurement):
         """用完整 6D 位姿观测 [t, rotvec] 修正（Joseph 稳定协方差形式）。"""
+        m_arr = np.asarray(measurement, dtype=np.float64).reshape(6)
+        if not np.all(np.isfinite(m_arr)):
+            return np.array(mean, dtype=np.float64, copy=True), self._symmetrize(np.array(covariance, dtype=np.float64, copy=True))
         meas_cov = self._meas_cov(mean)
         projected_cov = self._symmetrize(
             np.linalg.multi_dot((self._update_mat, covariance, self._update_mat.T)) + meas_cov
         )
         kalman_gain = self._gain(covariance, self._update_mat, projected_cov)
-        innovation = self.residual(mean, measurement)
+        innovation = self.residual(mean, m_arr)
         new_mean = self._apply_correction(mean, np.dot(kalman_gain, innovation))
         ikh = np.eye(covariance.shape[0]) - np.dot(kalman_gain, self._update_mat)
         new_cov = (
@@ -251,13 +326,16 @@ class KalmanFilter6D:
 
     def update_from_xy(self, mean, covariance, measurement_xy):
         """只用 (tx, ty) 修正（Joseph 稳定协方差形式）。"""
+        m_xy = np.asarray(measurement_xy, dtype=np.float64).reshape(2)
+        if not np.all(np.isfinite(m_xy)):
+            return np.array(mean, dtype=np.float64, copy=True), self._symmetrize(np.array(covariance, dtype=np.float64, copy=True))
         meas_cov = self._meas_cov_xy(mean)
         projected_mean = np.array(mean[:2], dtype=np.float64, copy=True)
         projected_cov = self._symmetrize(
             np.linalg.multi_dot((self._update_mat_xy, covariance, self._update_mat_xy.T)) + meas_cov
         )
         kalman_gain = self._gain(covariance, self._update_mat_xy, projected_cov)
-        innovation = np.asarray(measurement_xy, dtype=np.float64).reshape(2) - projected_mean
+        innovation = m_xy - projected_mean
         new_mean = self._apply_correction(mean, np.dot(kalman_gain, innovation))
         ikh = np.eye(covariance.shape[0]) - np.dot(kalman_gain, self._update_mat_xy)
         new_cov = (

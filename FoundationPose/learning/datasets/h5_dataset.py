@@ -79,37 +79,44 @@ class PairH5Dataset(torch.utils.data.Dataset):
   def transform_depth_to_xyzmap(self, batch:BatchPoseData, H_ori, W_ori, bound=1):
     bs = len(batch.rgbAs)
     H,W = batch.rgbAs.shape[-2:]
-    mesh_radius = batch.mesh_diameters.cuda()/2
-    tf_to_crops = batch.tf_to_crops.cuda()
-    crop_to_oris = batch.tf_to_crops.inverse().cuda()  #(B,3,3)
-    batch.poseA = batch.poseA.cuda()
-    batch.Ks = batch.Ks.cuda()
+    device = batch.rgbAs.device
+    mesh_radius = batch.mesh_diameters.to(device)*0.5
+    batch.poseA = batch.poseA.to(device)
+    batch.Ks = batch.Ks.to(device)
+    crop_to_oris = None
+    tf_to_crops = None
+    if batch.xyz_mapAs is None or batch.xyz_mapBs is None:
+      tf_to_crops = batch.tf_to_crops.to(device)
+      crop_to_oris = tf_to_crops.inverse()  #(B,3,3)
 
     if batch.xyz_mapAs is None:
-      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.to(device).expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
       batch.xyz_mapAs = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
       batch.xyz_mapAs = kornia.geometry.transform.warp_perspective(batch.xyz_mapAs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
-    batch.xyz_mapAs = batch.xyz_mapAs.cuda()
-    if self.cfg['normalize_xyz']:
+    batch.xyz_mapAs = batch.xyz_mapAs.to(device)
+    norm_xyz = bool(self.cfg['normalize_xyz'])
+    inv_radius = (1.0 / mesh_radius.reshape(bs, 1, 1, 1)) if norm_xyz else None
+    pose_t = batch.poseA[:, :3, 3].reshape(bs, 3, 1, 1)
+    if norm_xyz:
       invalid = batch.xyz_mapAs[:,2:3]<0.001
-    batch.xyz_mapAs = batch.xyz_mapAs-batch.poseA[:,:3,3].reshape(bs,3,1,1)
-    if self.cfg['normalize_xyz']:
-      batch.xyz_mapAs *= 1/mesh_radius.reshape(bs,1,1,1)
-      invalid = invalid.expand(bs,3,-1,-1) | (torch.abs(batch.xyz_mapAs)>=2)
-      batch.xyz_mapAs[invalid.expand(bs,3,-1,-1)] = 0
+    batch.xyz_mapAs = batch.xyz_mapAs - pose_t
+    if norm_xyz:
+      batch.xyz_mapAs.mul_(inv_radius)
+      invalid = invalid | (torch.abs(batch.xyz_mapAs)>=2)
+      batch.xyz_mapAs.masked_fill_(invalid, 0.0)
 
     if batch.xyz_mapBs is None:
-      depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+      depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.to(device).expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
       batch.xyz_mapBs = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
       batch.xyz_mapBs = kornia.geometry.transform.warp_perspective(batch.xyz_mapBs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
-    batch.xyz_mapBs = batch.xyz_mapBs.cuda()
-    if self.cfg['normalize_xyz']:
+    batch.xyz_mapBs = batch.xyz_mapBs.to(device)
+    if norm_xyz:
       invalid = batch.xyz_mapBs[:,2:3]<0.001
-    batch.xyz_mapBs = batch.xyz_mapBs-batch.poseA[:,:3,3].reshape(bs,3,1,1)
-    if self.cfg['normalize_xyz']:
-      batch.xyz_mapBs *= 1/mesh_radius.reshape(bs,1,1,1)
-      invalid = invalid.expand(bs,3,-1,-1) | (torch.abs(batch.xyz_mapBs)>=2)
-      batch.xyz_mapBs[invalid.expand(bs,3,-1,-1)] = 0
+    batch.xyz_mapBs = batch.xyz_mapBs - pose_t
+    if norm_xyz:
+      batch.xyz_mapBs.mul_(inv_radius)
+      invalid = invalid | (torch.abs(batch.xyz_mapBs)>=2)
+      batch.xyz_mapBs.masked_fill_(invalid, 0.0)
 
     return batch
 
@@ -119,9 +126,8 @@ class PairH5Dataset(torch.utils.data.Dataset):
     '''Transform the batch before feeding to the network
     !NOTE the H_ori, W_ori could be different at test time from the training data, and needs to be set
     '''
-    bs = len(batch.rgbAs)
-    batch.rgbAs = batch.rgbAs.cuda().float()/255.0
-    batch.rgbBs = batch.rgbBs.cuda().float()/255.0
+    batch.rgbAs = batch.rgbAs.cuda().float()*(1.0/255.0)
+    batch.rgbBs = batch.rgbBs.cuda().float()*(1.0/255.0)
 
     batch = self.transform_depth_to_xyzmap(batch, H_ori, W_ori, bound=bound)
     return batch
@@ -137,43 +143,50 @@ class TripletH5Dataset(PairH5Dataset):
   def transform_depth_to_xyzmap(self, batch:BatchPoseData, H_ori, W_ori, bound=1):
     bs = len(batch.rgbAs)
     H,W = batch.rgbAs.shape[-2:]
-    mesh_radius = batch.mesh_diameters.cuda()/2
-    tf_to_crops = batch.tf_to_crops.cuda()
-    crop_to_oris = batch.tf_to_crops.inverse().cuda()  #(B,3,3)
-    batch.poseA = batch.poseA.cuda()
-    batch.Ks = batch.Ks.cuda()
+    device = batch.rgbAs.device
+    mesh_radius = batch.mesh_diameters.to(device)*0.5
+    batch.poseA = batch.poseA.to(device)
+    batch.Ks = batch.Ks.to(device)
+    crop_to_oris = None
+    tf_to_crops = None
+    if batch.xyz_mapAs is None or batch.xyz_mapBs is None:
+      tf_to_crops = batch.tf_to_crops.to(device)
+      crop_to_oris = tf_to_crops.inverse()  #(B,3,3)
+
+    norm_xyz = bool(self.cfg['normalize_xyz'])
+    inv_radius = (1.0 / mesh_radius.reshape(bs, 1, 1, 1)) if norm_xyz else None
+    pose_t = batch.poseA[:, :3, 3].reshape(bs, 3, 1, 1)
 
     if batch.xyz_mapAs is None:
-      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.to(device).expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
       batch.xyz_mapAs = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
       batch.xyz_mapAs = kornia.geometry.transform.warp_perspective(batch.xyz_mapAs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
-    batch.xyz_mapAs = batch.xyz_mapAs.cuda()
+    batch.xyz_mapAs = batch.xyz_mapAs.to(device)
     invalid = batch.xyz_mapAs[:,2:3]<0.1
-    batch.xyz_mapAs = (batch.xyz_mapAs-batch.poseA[:,:3,3].reshape(bs,3,1,1))
-    if self.cfg['normalize_xyz']:
-      batch.xyz_mapAs *= 1/mesh_radius.reshape(bs,1,1,1)
-      invalid = invalid.expand(bs,3,-1,-1) | (torch.abs(batch.xyz_mapAs)>=2)
-      batch.xyz_mapAs[invalid.expand(bs,3,-1,-1)] = 0
+    batch.xyz_mapAs = batch.xyz_mapAs - pose_t
+    if norm_xyz:
+      batch.xyz_mapAs.mul_(inv_radius)
+      invalid = invalid | (torch.abs(batch.xyz_mapAs)>=2)
+      batch.xyz_mapAs.masked_fill_(invalid, 0.0)
 
     if batch.xyz_mapBs is None:
-      depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+      depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.to(device).expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
       batch.xyz_mapBs = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
       batch.xyz_mapBs = kornia.geometry.transform.warp_perspective(batch.xyz_mapBs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
-    batch.xyz_mapBs = batch.xyz_mapBs.cuda()
+    batch.xyz_mapBs = batch.xyz_mapBs.to(device)
     invalid = batch.xyz_mapBs[:,2:3]<0.1
-    batch.xyz_mapBs = (batch.xyz_mapBs-batch.poseA[:,:3,3].reshape(bs,3,1,1))
-    if self.cfg['normalize_xyz']:
-      batch.xyz_mapBs *= 1/mesh_radius.reshape(bs,1,1,1)
-      invalid = invalid.expand(bs,3,-1,-1) | (torch.abs(batch.xyz_mapBs)>=2)
-      batch.xyz_mapBs[invalid.expand(bs,3,-1,-1)] = 0
+    batch.xyz_mapBs = batch.xyz_mapBs - pose_t
+    if norm_xyz:
+      batch.xyz_mapBs.mul_(inv_radius)
+      invalid = invalid | (torch.abs(batch.xyz_mapBs)>=2)
+      batch.xyz_mapBs.masked_fill_(invalid, 0.0)
 
     return batch
 
 
   def transform_batch(self, batch:BatchPoseData, H_ori, W_ori, bound=1):
-    bs = len(batch.rgbAs)
-    batch.rgbAs = batch.rgbAs.cuda().float()/255.0
-    batch.rgbBs = batch.rgbBs.cuda().float()/255.0
+    batch.rgbAs = batch.rgbAs.cuda().float()*(1.0/255.0)
+    batch.rgbBs = batch.rgbBs.cuda().float()*(1.0/255.0)
 
     batch = self.transform_depth_to_xyzmap(batch, H_ori, W_ori, bound=bound)
     return batch

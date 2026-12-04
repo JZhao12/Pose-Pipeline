@@ -1,7 +1,10 @@
 import numpy as np
 import os,sys,pdb
 code_dir = os.path.dirname(os.path.realpath(__file__))
-sys.path.append(code_dir)
+_mycuda_dir = os.path.abspath(os.path.join(code_dir, '..'))
+for _p in (_mycuda_dir, code_dir):
+  if _p not in sys.path:
+    sys.path.append(_p)
 import torch
 import torch.nn as nn
 from torch.autograd import Function
@@ -10,7 +13,6 @@ from torch.cuda.amp import custom_bwd, custom_fwd
 from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 from torch.utils.cpp_extension import load
-import os,sys
 import gridencoder
 
 

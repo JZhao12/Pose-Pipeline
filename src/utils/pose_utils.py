@@ -8,13 +8,46 @@
 """
 import glob
 import json
+import logging
 import os
+import sys
 
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 LOST_BBOX = [-1, -1, 0, 0]
+
+
+def _cublas_deterministic_supported(torch_mod) -> bool:
+    if not torch_mod.cuda.is_available() or not torch_mod.cuda.is_initialized():
+        return True
+    if not hasattr(torch_mod, "use_deterministic_algorithms"):
+        return True
+    prev_det = torch_mod.are_deterministic_algorithms_enabled()
+    prev_warn = (
+        torch_mod.is_deterministic_algorithms_warn_only_enabled()
+        if hasattr(torch_mod, "is_deterministic_algorithms_warn_only_enabled")
+        else False
+    )
+    try:
+        try:
+            torch_mod.use_deterministic_algorithms(True, warn_only=False)
+        except TypeError:
+            torch_mod.use_deterministic_algorithms(True)
+        a = torch_mod.zeros((1, 3, 3), device="cuda", dtype=torch_mod.float32)
+        b = torch_mod.zeros((1, 3, 3), device="cuda", dtype=torch_mod.float32)
+        _ = torch_mod.bmm(a, b)
+        m = torch_mod.zeros((4, 4), device="cuda", dtype=torch_mod.float32)
+        _ = m @ m
+        return True
+    except RuntimeError:
+        return False
+    finally:
+        try:
+            torch_mod.use_deterministic_algorithms(prev_det, warn_only=prev_warn)
+        except TypeError:
+            torch_mod.use_deterministic_algorithms(prev_det)
 
 
 def configure_determinism(seed: int = 0) -> int:
@@ -34,21 +67,67 @@ def configure_determinism(seed: int = 0) -> int:
         raise ValueError(f"seed 必须在 [0, 2**32 - 1] 内，收到 {seed!r}")
     seed = seed_int
 
-    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch_mod = sys.modules.get("torch")
+    cuda_initialized = bool(
+        torch_mod is not None
+        and hasattr(torch_mod, "cuda")
+        and torch_mod.cuda.is_available()
+        and torch_mod.cuda.is_initialized()
+    )
+    if not cuda_initialized:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     os.environ.setdefault("PYTHONHASHSEED", str(seed))
 
     import random
     import torch
 
+    if not cuda_initialized:
+        cuda_initialized = bool(torch.cuda.is_available() and torch.cuda.is_initialized())
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+    if hasattr(torch.backends.cuda, "matmul"):
+        torch.backends.cuda.matmul.allow_tf32 = False
+    if hasattr(torch.backends.cudnn, "allow_tf32"):
+        torch.backends.cudnn.allow_tf32 = False
     if hasattr(torch, "use_deterministic_algorithms"):
-        torch.use_deterministic_algorithms(True, warn_only=False)
+        if not cuda_initialized or _cublas_deterministic_supported(torch):
+            torch.use_deterministic_algorithms(True, warn_only=False)
+        else:
+            logging.warning(
+                "CUDA/cuBLAS was already initialized without CUBLAS_WORKSPACE_CONFIG; "
+                "falling back to torch.use_deterministic_algorithms(True, warn_only=True)."
+            )
+            try:
+                torch.use_deterministic_algorithms(True, warn_only=True)
+            except TypeError:
+                pass
     return seed
+
+
+def configure_fast_inference(seed: int | None = None) -> None:
+    """启用面向在线实时推理的高性能 PyTorch/CUDA 标志（TF32 + cuDNN benchmark，不锁死确定性算子）。"""
+    import random
+    import torch
+
+    if seed is not None:
+        seed_int = int(seed)
+        random.seed(seed_int)
+        np.random.seed(seed_int)
+        torch.manual_seed(seed_int)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed_int)
+    torch.backends.cudnn.deterministic = False
+    torch.backends.cudnn.benchmark = True
+    if hasattr(torch.backends.cuda, "matmul"):
+        torch.backends.cuda.matmul.allow_tf32 = True
+    if hasattr(torch.backends.cudnn, "allow_tf32"):
+        torch.backends.cudnn.allow_tf32 = True
+    if hasattr(torch, "use_deterministic_algorithms"):
+        torch.use_deterministic_algorithms(False)
 
 
 def to_numpy_mat(pose):
@@ -107,8 +186,10 @@ def project_point(K, ob_in_cam, point_3d):
     return float(K[0, 0] * p[0] / p[2] + K[0, 2]), float(K[1, 1] * p[1] / p[2] + K[1, 2])
 
 
-MIN_DEPTH_M = 0.05   # 物体中心不可能比这更靠近相机
-MAX_DEPTH_M = 10.0   # 深度相机有效量程上限
+try:
+    from config import MAX_DEPTH_M, MIN_DEPTH_M
+except ImportError:
+    from src.config import MAX_DEPTH_M, MIN_DEPTH_M
 
 
 def is_plausible_pose(pose):
@@ -171,8 +252,12 @@ def normalize_binary_mask(mask, target_shape) -> np.ndarray:
     return m_bin
 
 
-def check_sequence_dir(video_dir):
-    """运行前检查 testcase 目录结构，缺什么就报什么，返回 (rgb 文件数)。"""
+def check_sequence_dir(
+    video_dir,
+    require_mesh: bool = True,
+    require_mask: bool = True,
+) -> int:
+    """运行前检查 testcase 目录结构，缺什么就报什么，返回 rgb 文件数。"""
     if not os.path.isdir(video_dir):
         raise FileNotFoundError(f"testcase 目录不存在：{video_dir}")
     rgb_files = sorted(glob.glob(os.path.join(video_dir, "rgb", "*.png")))
@@ -182,13 +267,16 @@ def check_sequence_dir(video_dir):
     if not os.path.isdir(depth_dir):
         raise FileNotFoundError(f"缺少深度图目录：{depth_dir}")
     first_frame = os.path.basename(rgb_files[0])
-    for name in (
+    required = [
         "cam_K.txt",
         "depth_scale.txt",
         os.path.join("depth", first_frame),
-        os.path.join("masks", first_frame),
-        os.path.join("mesh", "mesh.obj"),
-    ):
+    ]
+    if require_mask:
+        required.append(os.path.join("masks", first_frame))
+    if require_mesh:
+        required.append(os.path.join("mesh", "mesh.obj"))
+    for name in required:
         if not os.path.exists(os.path.join(video_dir, name)):
             raise FileNotFoundError(f"缺少 {os.path.join(video_dir, name)}")
     return len(rgb_files)

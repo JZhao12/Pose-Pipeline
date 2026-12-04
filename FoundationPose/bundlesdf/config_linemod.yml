@@ -45,7 +45,7 @@ finest_res: 256
 base_res: 32
 num_levels: 16
 log2_hashmap_size: 22
-datadir: /mnt/9a72c439-d0a7-45e8-8d20-d7a235d02763/github/HashNeRF-pytorch/data/bundlesdf_bundlesdf_e03000196
+datadir: ""
 n_train_image: 300
 use_octree: 1
 first_frame_weight: 1
@@ -60,8 +60,8 @@ farthest_pose_sampling: 0    # Sampling train images. This replace uniform skip
 use_mask: 1
 dilate_mask_size: 0
 rays_valid_depth_only: true
-near: 0.1
-far: 2
+near: 0.05
+far: 5.0
 rgb_weight: 1
 depth_weight: 0
 trunc: 0.01   #length of the truncation region in meters

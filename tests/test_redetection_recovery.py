@@ -200,10 +200,31 @@ def test_reregister_catches_runtime_error_and_propagates_oom(monkeypatch, tmp_pa
 def test_cnos_redetector_lazy_missing_weights_and_mesh_signature(tmp_path):
     from redetector import CnosReDetector
 
-    det = CnosReDetector(cnos_dir=str(tmp_path / "missing_cnos"))
+    missing_dir = str(tmp_path / "missing_cnos")
+    code = f"""
+import sys
+sys.path.insert(0, {os.path.join(ROOT, "src")!r})
+from redetector import CnosReDetector
+det = CnosReDetector(cnos_dir={missing_dir!r})
+assert det.is_loaded is False
+for mod in ("cnosv2", "sam2", "dinov3"):
+    assert mod not in sys.modules, f"{{mod}} eagerly imported"
+print("LAZY_OK")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0 and "LAZY_OK" in proc.stdout, (
+        f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    )
+
+    det = CnosReDetector(cnos_dir=missing_dir)
     assert det.is_loaded is False
-    for mod in ("cnosv2", "sam2", "dinov3"):
-        assert mod not in sys.modules
 
     rgb = np.zeros((32, 32, 3), dtype=np.uint8)
     assert det.detect(rgb, [], {}) == {}

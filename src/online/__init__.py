@@ -1,10 +1,15 @@
 """Pose-Pipeline 在线实时 6-DoF 物体位姿估计与追踪子包。"""
 import os
+import sys
 
 # 必须在任何 torch/cuBLAS 与 pyrender 初始化前配置：
 # 1. FoundationPose.register() 内部会启用 deterministic algorithms，需提前配置 cuBLAS 工作区；
+#    若 torch.cuda 已初始化则不再补写环境变量，避免掩盖无工作区初始化状态。
 # 2. pyrender 离屏模板渲染统一使用无头 EGL，不与 PySide6 窗口平台冲突。
-os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+if "torch" not in sys.modules or not (
+    hasattr(sys.modules["torch"], "cuda") and sys.modules["torch"].cuda.is_initialized()
+):
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
 
 from .assets import (

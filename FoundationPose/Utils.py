@@ -98,6 +98,73 @@ def set_logging_format(level=logging.INFO):
 
 
 
+_GLCAM_IN_CVCAM_CACHE = {}
+_LIGHT_DIR_CACHE = {}
+_DEPTH2XYZ_GRID_CACHE = {}
+_PROJ_MAT_CACHE = {}
+
+
+def _get_glcam_in_cvcam_tensor(device):
+  t = _GLCAM_IN_CVCAM_CACHE.get(device)
+  if t is None:
+    t = torch.tensor(glcam_in_cvcam, device=device, dtype=torch.float)
+    _GLCAM_IN_CVCAM_CACHE[device] = t
+  return t
+
+
+def _get_projection_matrix_tensor(K, height, width, znear, zfar, device):
+  if torch.is_tensor(K):
+    k_np = K.detach().cpu().numpy().astype(np.float64, copy=False).reshape(3, 3)
+  else:
+    k_np = np.asarray(K, dtype=np.float64).reshape(3, 3)
+  key = (k_np.tobytes(), int(height), int(width), float(znear), float(zfar), str(device))
+  t = _PROJ_MAT_CACHE.get(key)
+  if t is None:
+    proj = projection_matrix_from_intrinsics(k_np, height=height, width=width, znear=znear, zfar=zfar)
+    t = torch.as_tensor(proj.reshape(1, 4, 4), device=device, dtype=torch.float)
+    if len(_PROJ_MAT_CACHE) > 64:
+      _PROJ_MAT_CACHE.clear()
+    _PROJ_MAT_CACHE[key] = t
+  return t
+
+
+def make_crop_grid_batch(tf_to_crops, src_hw, out_hw):
+  '''Build exact kornia-equivalent F.grid_sample sampling grid for axis-aligned scale+translate crops.
+  @tf_to_crops: (B, 3, 3) float tensor mapping src pixel -> dst crop pixel
+  @src_hw: (H_src, W_src)
+  @out_hw: (H_out, W_out)
+  '''
+  B = tf_to_crops.shape[0]
+  H_s, W_s = int(src_hw[0]), int(src_hw[1])
+  H_o, W_o = int(out_hw[0]), int(out_hw[1])
+  sx = tf_to_crops[:, 0, 0]
+  sy = tf_to_crops[:, 1, 1]
+  tx = tf_to_crops[:, 0, 2]
+  ty = tf_to_crops[:, 1, 2]
+  denom_x = float(max(W_s - 1, 1)) * sx
+  denom_y = float(max(H_s - 1, 1)) * sy
+  theta = torch.zeros((B, 2, 3), device=tf_to_crops.device, dtype=tf_to_crops.dtype)
+  theta[:, 0, 0] = float(W_o - 1) / denom_x
+  theta[:, 1, 1] = float(H_o - 1) / denom_y
+  theta[:, 0, 2] = (float(W_o - 1) - 2.0 * tx) / denom_x - 1.0
+  theta[:, 1, 2] = (float(H_o - 1) - 2.0 * ty) / denom_y - 1.0
+  return F.affine_grid(theta, (B, 1, H_o, W_o), align_corners=True)
+
+
+def bbox2d_from_crop_tf(tf_to_crops, out_hw):
+  '''Analytically invert axis-aligned tf_to_crops on corners (0,0)-(out_w-1, out_h-1) -> (B, 4) [umin,vmin,umax,vmax].'''
+  sx = tf_to_crops[:, 0, 0]
+  sy = tf_to_crops[:, 1, 1]
+  tx = tf_to_crops[:, 0, 2]
+  ty = tf_to_crops[:, 1, 2]
+  out_h, out_w = float(out_hw[0] - 1), float(out_hw[1] - 1)
+  umin = -tx / sx
+  vmin = -ty / sy
+  umax = (out_w - tx) / sx
+  vmax = (out_h - ty) / sy
+  return torch.stack([umin, vmin, umax, vmax], dim=-1)
+
+
 def make_mesh_tensors(mesh, device='cuda', max_tex_size=None):
   mesh_tensors = {}
   if isinstance(mesh.visual, trimesh.visual.texture.TextureVisuals):
@@ -110,7 +177,7 @@ def make_mesh_tensors(mesh, device='cuda', max_tex_size=None):
         img = cv2.resize(img, fx=scale, fy=scale, dsize=None)
     mesh_tensors['tex'] = torch.as_tensor(img, device=device, dtype=torch.float)[None]/255.0
     mesh_tensors['uv_idx']  = torch.as_tensor(mesh.faces, device=device, dtype=torch.int)
-    uv = torch.as_tensor(mesh.visual.uv, device=device, dtype=torch.float)
+    uv = torch.as_tensor(mesh.visual.uv, device=device, dtype=torch.float).clone()
     uv[:,1] = 1 - uv[:,1]
     mesh_tensors['uv']  = uv
   else:
@@ -121,15 +188,18 @@ def make_mesh_tensors(mesh, device='cuda', max_tex_size=None):
       vertex_colors = mesh.visual.vertex_colors
     mesh_tensors['vertex_color'] = torch.as_tensor(vertex_colors[...,:3], device=device, dtype=torch.float)/255.0
 
+  pos = torch.tensor(mesh.vertices, device=device, dtype=torch.float)
+  pos_homo = torch.cat([pos, torch.ones((pos.shape[0], 1), dtype=torch.float, device=device)], dim=-1)
   mesh_tensors.update({
-    'pos': torch.tensor(mesh.vertices, device=device, dtype=torch.float),
+    'pos': pos,
+    'pos_homo': pos_homo,
     'faces': torch.tensor(mesh.faces, device=device, dtype=torch.int),
     'vnormals': torch.tensor(mesh.vertex_normals, device=device, dtype=torch.float),
   })
   return mesh_tensors
 
 
-def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, context='cuda', get_normal=False, mesh_tensors=None, mesh=None, projection_mat=None, bbox2d=None, output_size=None, use_light=False, light_color=None, light_dir=np.array([0,0,1]), light_pos=np.array([0,0,0]), w_ambient=0.8, w_diffuse=0.5, extra=None):
+def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, context='cuda', get_normal=False, mesh_tensors=None, mesh=None, projection_mat=None, bbox2d=None, output_size=None, use_light=False, light_color=None, light_dir=np.array([0,0,1]), light_pos=np.array([0,0,0]), w_ambient=0.8, w_diffuse=0.5, extra=None, get_color=True):
   '''Just plain rendering, not support any gradient
   @K: (3,3) np array
   @ob_in_cams: (N,4,4) torch tensor, openCV camera
@@ -138,6 +208,7 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
   @bbox2d: (N,4) (umin,vmin,umax,vmax) if only roi need to render.
   @light_dir: in cam space
   @light_pos: in cam space
+  @get_color: if False, skip color/texture interpolation and lighting (return color=None).
   '''
   if extra is None:
     extra = {}
@@ -158,81 +229,156 @@ def nvdiffrast_render(K=None, H=None, W=None, ob_in_cams=None, glctx=None, conte
   pos_idx = mesh_tensors['faces']
   has_tex = 'tex' in mesh_tensors
 
-  ob_in_glcams = torch.tensor(glcam_in_cvcam, device=device, dtype=torch.float)[None]@ob_in_cams
+  glcam_t = _get_glcam_in_cvcam_tensor(device)
+  ob_in_glcams = glcam_t[None]@ob_in_cams
   if projection_mat is None:
-    projection_mat = projection_matrix_from_intrinsics(K, height=H, width=W, znear=0.001, zfar=100)
-  projection_mat = torch.as_tensor(projection_mat.reshape(-1,4,4), device=device, dtype=torch.float)
+    projection_mat = _get_projection_matrix_tensor(K, height=H, width=W, znear=0.001, zfar=100, device=device)
+  else:
+    projection_mat = torch.as_tensor(projection_mat.reshape(-1,4,4), device=device, dtype=torch.float)
   mtx = projection_mat@ob_in_glcams
 
   if output_size is None:
-    output_size = np.asarray([H,W])
+    out_res = [int(H), int(W)]
+  else:
+    out_res = [int(output_size[0]), int(output_size[1])]
 
   pts_cam = transform_pts(pos, ob_in_cams)
-  pos_homo = to_homo_torch(pos)
-  pos_clip = (mtx[:,None]@pos_homo[None,...,None])[...,0]
+  pos_homo = mesh_tensors.get('pos_homo')
+  if pos_homo is None or pos_homo.device != device:
+    pos_homo = to_homo_torch(pos)
+  # (B, 4, 4) x (N, 4)^T -> (B, N, 4) contiguous
+  pos_clip = torch.matmul(pos_homo[None], mtx.transpose(-1, -2))
   if bbox2d is not None:
-    l = bbox2d[:,0]
-    t = H-bbox2d[:,1]
-    r = bbox2d[:,2]
-    b = H-bbox2d[:,3]
-    tf = torch.eye(4, dtype=torch.float, device=device).reshape(1,4,4).expand(len(ob_in_cams),4,4).contiguous()
-    tf[:,0,0] = W/(r-l)
-    tf[:,1,1] = H/(t-b)
-    tf[:,3,0] = (W-r-l)/(r-l)
-    tf[:,3,1] = (H-t-b)/(t-b)
-    pos_clip = pos_clip@tf
-  rast_out, _ = dr.rasterize(glctx, pos_clip, pos_idx, resolution=np.asarray(output_size))
+    l = bbox2d[:, 0:1]
+    t = H - bbox2d[:, 1:2]
+    r = bbox2d[:, 2:3]
+    b = H - bbox2d[:, 3:4]
+    inv_rl = 1.0 / (r - l)
+    inv_tb = 1.0 / (t - b)
+    w_clip = pos_clip[..., 3]
+    pos_clip[..., 0] = pos_clip[..., 0] * (W * inv_rl) + w_clip * ((W - r - l) * inv_rl)
+    pos_clip[..., 1] = pos_clip[..., 1] * (H * inv_tb) + w_clip * ((H - t - b) * inv_tb)
+  pos_clip = pos_clip.contiguous()
+  rast_out, _ = dr.rasterize(glctx, pos_clip, pos_idx, resolution=out_res)
   xyz_map, _ = dr.interpolate(pts_cam, rast_out, pos_idx)
   depth = xyz_map[...,2]
-  if has_tex:
-    texc, _ = dr.interpolate(mesh_tensors['uv'], rast_out, mesh_tensors['uv_idx'])
-    color = dr.texture(mesh_tensors['tex'], texc, filter_mode='linear')
-  else:
-    color, _ = dr.interpolate(mesh_tensors['vertex_color'], rast_out, pos_idx)
 
-  if use_light:
-    get_normal = True
-  if get_normal:
+  if get_color:
+    if has_tex:
+      texc, _ = dr.interpolate(mesh_tensors['uv'], rast_out, mesh_tensors['uv_idx'])
+      color = dr.texture(mesh_tensors['tex'], texc, filter_mode='linear')
+    else:
+      color, _ = dr.interpolate(mesh_tensors['vertex_color'], rast_out, pos_idx)
+  else:
+    color = None
+
+  need_vnormals = get_normal or (get_color and use_light)
+  if need_vnormals:
     vnormals_cam = transform_dirs(vnormals, ob_in_cams)
+  if get_normal:
     normal_map, _ = dr.interpolate(vnormals_cam, rast_out, pos_idx)
     normal_map = F.normalize(normal_map, dim=-1)
     normal_map = torch.flip(normal_map, dims=[1])
   else:
     normal_map = None
 
-  if use_light:
+  if get_color and use_light:
     if light_dir is not None:
-      light_dir_neg = -torch.as_tensor(light_dir, dtype=torch.float, device=device)
+      if isinstance(light_dir, np.ndarray) and light_dir.shape == (3,) and light_dir[0] == 0 and light_dir[1] == 0 and light_dir[2] == 1:
+        light_dir_neg = _LIGHT_DIR_CACHE.get(device)
+        if light_dir_neg is None:
+          light_dir_neg = torch.tensor([0.0, 0.0, -1.0], dtype=torch.float, device=device)
+          _LIGHT_DIR_CACHE[device] = light_dir_neg
+      else:
+        light_dir_neg = F.normalize(-torch.as_tensor(light_dir, dtype=torch.float, device=device), dim=-1)
     else:
-      light_dir_neg = torch.as_tensor(light_pos, dtype=torch.float, device=device).reshape(1,1,3) - pts_cam
-    diffuse_intensity = (F.normalize(vnormals_cam, dim=-1) * F.normalize(light_dir_neg, dim=-1)).sum(dim=-1).clip(0, 1)[...,None]
+      light_dir_neg = F.normalize(torch.as_tensor(light_pos, dtype=torch.float, device=device).reshape(1,1,3) - pts_cam, dim=-1)
+    diffuse_intensity = (F.normalize(vnormals_cam, dim=-1) * light_dir_neg).sum(dim=-1).clip(0, 1)[...,None]
     diffuse_intensity_map, _ = dr.interpolate(diffuse_intensity, rast_out, pos_idx)  # (N_pose, H, W, 1)
     if light_color is None:
-      light_color = color
+      color = color * (w_ambient + diffuse_intensity_map * w_diffuse)
     else:
-      light_color = torch.as_tensor(light_color, device=device, dtype=torch.float)
-    color = color*w_ambient + diffuse_intensity_map*light_color*w_diffuse
+      light_color_t = torch.as_tensor(light_color, device=device, dtype=torch.float)
+      color = color*w_ambient + diffuse_intensity_map*light_color_t*w_diffuse
 
-  color = color.clip(0,1)
-  color = color * torch.clamp(rast_out[..., -1:], 0, 1) # Mask out background using alpha
-  color = torch.flip(color, dims=[1])   # Flip Y coordinates
+  if get_color:
+    color = color.clip(0,1)
+    color = color * torch.clamp(rast_out[..., -1:], 0, 1) # Mask out background using alpha
+    color = torch.flip(color, dims=[1])   # Flip Y coordinates
   depth = torch.flip(depth, dims=[1])
   extra['xyz_map'] = torch.flip(xyz_map, dims=[1])
   return color, depth, normal_map
 
 
-def set_seed(random_seed):
+def _cublas_deterministic_supported():
+  if not torch.cuda.is_available() or not torch.cuda.is_initialized():
+    return True
+  if not hasattr(torch, "use_deterministic_algorithms"):
+    return True
+  prev_det = torch.are_deterministic_algorithms_enabled()
+  prev_warn = (
+    torch.is_deterministic_algorithms_warn_only_enabled()
+    if hasattr(torch, "is_deterministic_algorithms_warn_only_enabled")
+    else False
+  )
+  try:
+    try:
+      torch.use_deterministic_algorithms(True, warn_only=False)
+    except TypeError:
+      torch.use_deterministic_algorithms(True)
+    a = torch.zeros((1, 3, 3), device="cuda", dtype=torch.float32)
+    b = torch.zeros((1, 3, 3), device="cuda", dtype=torch.float32)
+    _ = torch.bmm(a, b)
+    m = torch.zeros((4, 4), device="cuda", dtype=torch.float32)
+    _ = m @ m
+    return True
+  except RuntimeError:
+    return False
+  finally:
+    try:
+      torch.use_deterministic_algorithms(prev_det, warn_only=prev_warn)
+    except TypeError:
+      torch.use_deterministic_algorithms(prev_det)
+
+
+def set_seed(random_seed, deterministic=True):
   import torch,random
   random_seed = int(random_seed)
-  os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
   np.random.seed(random_seed)
   random.seed(random_seed)
   torch.manual_seed(random_seed)
   torch.cuda.manual_seed_all(random_seed)
+  if not deterministic:
+    torch.backends.cudnn.deterministic = False
+    torch.backends.cudnn.benchmark = True
+    if hasattr(torch.backends.cuda, "matmul"):
+      torch.backends.cuda.matmul.allow_tf32 = True
+    if hasattr(torch.backends.cudnn, "allow_tf32"):
+      torch.backends.cudnn.allow_tf32 = True
+    if hasattr(torch, "use_deterministic_algorithms"):
+      torch.use_deterministic_algorithms(False)
+    return
+  cuda_initialized = torch.cuda.is_available() and torch.cuda.is_initialized()
+  if not cuda_initialized:
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
   torch.backends.cudnn.deterministic = True
   torch.backends.cudnn.benchmark = False
+  if hasattr(torch.backends.cuda, "matmul"):
+    torch.backends.cuda.matmul.allow_tf32 = False
+  if hasattr(torch.backends.cudnn, "allow_tf32"):
+    torch.backends.cudnn.allow_tf32 = False
   if hasattr(torch, "use_deterministic_algorithms"):
-    torch.use_deterministic_algorithms(True)
+    if not cuda_initialized or _cublas_deterministic_supported():
+      torch.use_deterministic_algorithms(True)
+    else:
+      logging.warning(
+        "CUDA/cuBLAS was already initialized without CUBLAS_WORKSPACE_CONFIG; "
+        "falling back to torch.use_deterministic_algorithms(True, warn_only=True)."
+      )
+      try:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+      except TypeError:
+        pass
 
 
 def add_err(pred,gt,model_pts,symetry_tfs=np.eye(4)[None]):
@@ -348,17 +494,18 @@ if wp is not None:
     if sum_weight>0 and num_valid>0:
       out[h,w] = sum/sum_weight
 
-  def bilateral_filter_depth(depth, radius=2, zfar=100, sigmaD=2, sigmaR=100000, device='cuda'):
+  def bilateral_filter_depth(depth, radius=2, zfar=10.0, sigmaD=2, sigmaR=100000, device='cuda'):
     if isinstance(depth, np.ndarray):
-      depth_wp = wp.array(depth, dtype=float, device=device)
+      depth_t = torch.from_numpy(np.ascontiguousarray(depth, dtype=np.float32)).to(device=device, non_blocking=True)
     else:
-      depth_wp = wp.from_torch(depth)
-    out_wp = wp.zeros(depth.shape, dtype=float, device=device)
-    wp.launch(kernel=bilateral_filter_depth_kernel, device=device, dim=[depth.shape[0], depth.shape[1]], inputs=[depth_wp, out_wp, radius, zfar, sigmaD, sigmaR])
-    depth_out = wp.to_torch(out_wp)
+      depth_t = depth.to(device=device, dtype=torch.float32).contiguous()
+    depth_wp = wp.from_torch(depth_t)
+    depth_out = torch.empty(depth_t.shape, dtype=torch.float32, device=device)
+    out_wp = wp.from_torch(depth_out)
+    wp.launch(kernel=bilateral_filter_depth_kernel, device=device, dim=[depth_t.shape[0], depth_t.shape[1]], inputs=[depth_wp, out_wp, radius, zfar, sigmaD, sigmaR])
 
     if isinstance(depth, np.ndarray):
-      depth_out = depth_out.data.cpu().numpy()
+      return depth_out.data.cpu().numpy()
     return depth_out
 
 
@@ -391,14 +538,18 @@ if wp is not None:
       out[h,w] = d_ori
 
 
-  def erode_depth(depth, radius=2, depth_diff_thres=0.001, ratio_thres=0.8, zfar=100, device='cuda'):
-    depth_wp = wp.from_torch(torch.as_tensor(depth, dtype=torch.float, device=device))
-    out_wp = wp.zeros(depth.shape, dtype=float, device=device)
-    wp.launch(kernel=erode_depth_kernel, device=device, dim=[depth.shape[0], depth.shape[1]], inputs=[depth_wp, out_wp, radius, depth_diff_thres, ratio_thres, zfar],)
-    depth_out = wp.to_torch(out_wp)
+  def erode_depth(depth, radius=2, depth_diff_thres=0.001, ratio_thres=0.8, zfar=10.0, device='cuda'):
+    if isinstance(depth, np.ndarray):
+      depth_t = torch.from_numpy(np.ascontiguousarray(depth, dtype=np.float32)).to(device=device, non_blocking=True)
+    else:
+      depth_t = depth.to(device=device, dtype=torch.float32).contiguous()
+    depth_wp = wp.from_torch(depth_t)
+    depth_out = torch.empty(depth_t.shape, dtype=torch.float32, device=device)
+    out_wp = wp.from_torch(depth_out)
+    wp.launch(kernel=erode_depth_kernel, device=device, dim=[depth_t.shape[0], depth_t.shape[1]], inputs=[depth_wp, out_wp, radius, depth_diff_thres, ratio_thres, zfar],)
 
     if isinstance(depth, np.ndarray):
-      depth_out = depth_out.data.cpu().numpy()
+      return depth_out.data.cpu().numpy()
     return depth_out
 else:
   def bilateral_filter_depth(*args, **kwargs):
@@ -433,25 +584,36 @@ def depth2xyzmap(depth, K, uvs=None):
 def depth2xyzmap_batch(depths, Ks, zfar):
   '''
   @depths: torch tensor (B,H,W)
-  @Ks: torch tensor (B,3,3)
+  @Ks: torch tensor (B,3,3) or (1,3,3)
   '''
-  bs = depths.shape[0]
-  invalid_mask = (depths<0.001) | (depths>zfar)
   H,W = depths.shape[-2:]
-  vs,us = torch.meshgrid(
-    torch.arange(0, H, device=depths.device),
-    torch.arange(0, W, device=depths.device),
-    indexing='ij',
-  )
-  vs = vs.reshape(-1).float()[None].expand(bs,-1)
-  us = us.reshape(-1).float()[None].expand(bs,-1)
-  zs = depths.reshape(bs,-1)
-  Ks = Ks[:,None].expand(bs,zs.shape[-1],3,3)
-  xs = (us-Ks[...,0,2])*zs/Ks[...,0,0]  #(B,N)
-  ys = (vs-Ks[...,1,2])*zs/Ks[...,1,1]
-  pts = torch.stack([xs,ys,zs], dim=-1)  #(B,N,3)
-  xyz_maps = pts.reshape(bs,H,W,3)
-  xyz_maps[invalid_mask] = 0
+  key = (H, W, depths.device)
+  cached = _DEPTH2XYZ_GRID_CACHE.get(key)
+  if cached is None:
+    vs,us = torch.meshgrid(
+      torch.arange(0, H, device=depths.device, dtype=torch.float32),
+      torch.arange(0, W, device=depths.device, dtype=torch.float32),
+      indexing='ij',
+    )
+    if len(_DEPTH2XYZ_GRID_CACHE) > 16:
+      _DEPTH2XYZ_GRID_CACHE.clear()
+    _DEPTH2XYZ_GRID_CACHE[key] = (vs, us)
+  else:
+    vs, us = cached
+
+  zs = depths
+  fx_inv = (1.0 / Ks[:, 0, 0]).view(-1, 1, 1)
+  fy_inv = (1.0 / Ks[:, 1, 1]).view(-1, 1, 1)
+  cx = Ks[:, 0, 2].view(-1, 1, 1)
+  cy = Ks[:, 1, 2].view(-1, 1, 1)
+  xs = (us[None] - cx) * zs * fx_inv
+  ys = (vs[None] - cy) * zs * fy_inv
+  xyz_maps = torch.stack([xs, ys, zs], dim=-1)
+  if zfar == np.inf or zfar == float('inf'):
+    invalid_mask = (~torch.isfinite(zs)) | (zs < 0.001)
+  else:
+    invalid_mask = (~torch.isfinite(zs)) | (zs < 0.001) | (zs > zfar)
+  xyz_maps.masked_fill_(invalid_mask.unsqueeze(-1), 0.0)
   return xyz_maps
 
 
@@ -587,19 +749,39 @@ def compute_mesh_diameter(model_pts=None, mesh=None, n_sample=1000, seed=0):
   pts_arr = np.asarray(model_pts, dtype=np.float64)
   if len(pts_arr) == 0:
     raise ValueError("compute_mesh_diameter received empty model_pts")
+  if len(pts_arr) == 1:
+    return 0.0
 
-  if n_sample is None or n_sample >= len(pts_arr):
-    pts = pts_arr
-  else:
-    n_sample_int = int(n_sample)
-    if n_sample_int <= 0:
+  # 有限点集的最大欧氏直径必在 3D 凸包顶点上取得：将 O(N^2) 3.2GB 内存降至 <1MB 且求得精确直径
+  pts = None
+  if pts_arr.ndim == 2 and pts_arr.shape[1] == 3 and len(pts_arr) > 256:
+    try:
+      from scipy.spatial import ConvexHull
+      hull = ConvexHull(pts_arr)
+      pts = pts_arr[hull.vertices]
+    except Exception:
+      pts = None
+
+  if pts is None:
+    max_pair = 1500 if (n_sample is None) else min(int(n_sample), 1500)
+    if max_pair <= 0:
       raise ValueError(f"compute_mesh_diameter requires positive n_sample, got {n_sample}")
+    if len(pts_arr) <= max_pair:
+      pts = pts_arr
+    else:
+      rng = np.random.default_rng(seed)
+      ids = rng.choice(len(pts_arr), size=max_pair, replace=False)
+      pts = pts_arr[ids]
+  elif len(pts) > 2000:
     rng = np.random.default_rng(seed)
-    ids = rng.choice(len(pts_arr), size=n_sample_int, replace=False)
-    pts = pts_arr[ids]
-  dists = np.linalg.norm(pts[None]-pts[:,None], axis=-1)
-  diameter = dists.max()
-  return float(diameter)
+    pts = pts[rng.choice(len(pts), size=2000, replace=False)]
+
+  dists = scipy.spatial.distance.pdist(pts)
+  diameter = float(dists.max()) if dists.size > 0 else 0.0
+  return diameter
+
+
+_UNIT_BOX3D_OFFSETS_CACHE = {}
 
 
 def compute_crop_window_tf_batch(pts=None, H=None, W=None, poses=None, K=None, crop_ratio=1.2, out_size=None, rgb=None, uvs=None, method='min_box', mesh_diameter=None):
@@ -617,41 +799,43 @@ def compute_crop_window_tf_batch(pts=None, H=None, W=None, poses=None, K=None, c
     bottom = bottom.round()
     width = (right - left).clamp(min=1.0)
     height = (bottom - top).clamp(min=1.0)
+    sx = float(out_size[0]) / width
+    sy = float(out_size[1]) / height
 
-    tf = torch.eye(3, device=left.device, dtype=torch.float32)[None].expand(B,-1,-1).contiguous()
-    tf[:,0,2] = -left
-    tf[:,1,2] = -top
-    new_tf = torch.eye(3, device=left.device, dtype=torch.float32)[None].expand(B,-1,-1).contiguous()
-    new_tf[:,0,0] = out_size[0]/width
-    new_tf[:,1,1] = out_size[1]/height
-    tf = new_tf@tf
+    tf = torch.zeros((B, 3, 3), device=left.device, dtype=torch.float32)
+    tf[:, 0, 0] = sx
+    tf[:, 1, 1] = sy
+    tf[:, 0, 2] = -left * sx
+    tf[:, 1, 2] = -top * sy
+    tf[:, 2, 2] = 1.0
     return tf
 
   device = poses.device if torch.is_tensor(poses) else torch.device('cuda' if torch.cuda.is_available() else 'cpu')
   poses = torch.as_tensor(poses, device=device, dtype=torch.float32)
   B = len(poses)
   if method=='box_3d':
-    radius = mesh_diameter*crop_ratio/2
-    offsets = torch.tensor([0,0,0,
-                        radius,0,0,
-                        -radius,0,0,
-                        0,radius,0,
-                        0,-radius,0], device=device, dtype=torch.float32).reshape(-1,3)
-    pts = poses[:,:3,3].reshape(-1,1,3)+offsets.reshape(1,-1,3)
-    K = torch.as_tensor(K, device=device, dtype=torch.float32)
-    projected = (K@pts.reshape(-1,3).T).T
-    z = projected[:,2:3]
+    radius_3d = float(mesh_diameter * crop_ratio * 0.5)
+    unit_off = _UNIT_BOX3D_OFFSETS_CACHE.get(device)
+    if unit_off is None:
+      unit_off = torch.tensor(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]],
+        device=device,
+        dtype=torch.float32,
+      )
+      _UNIT_BOX3D_OFFSETS_CACHE[device] = unit_off
+    pts_5 = poses[:, :3, 3].unsqueeze(1) + unit_off.unsqueeze(0) * radius_3d
+    K_t = K if (torch.is_tensor(K) and K.device == device and K.dtype == torch.float32) else torch.as_tensor(K, device=device, dtype=torch.float32)
+    projected = torch.matmul(pts_5.reshape(-1, 3), K_t.T)
+    z = projected[:, 2:3]
     z_safe = torch.where(z.abs() < 1e-6, torch.full_like(z, 1e-6), z)
-    uvs = projected[:,:2]/z_safe
-    uvs = uvs.reshape(B, -1, 2)
-    center = uvs[:,0]  #(B,2)
-    radius = torch.abs(uvs-center.reshape(-1,1,2)).reshape(B,-1).max(axis=-1)[0].reshape(-1)  #(B)
-    left = center[:,0]-radius
-    right = center[:,0]+radius
-    top = center[:,1]-radius
-    bottom = center[:,1]+radius
-    tfs = compute_tf_batch(left, right, top, bottom)
-    return tfs
+    uvs = (projected[:, :2] / z_safe).reshape(B, 5, 2)
+    center = uvs[:, 0]
+    rad_px = torch.abs(uvs[:, 1:] - center.unsqueeze(1)).reshape(B, -1).max(dim=-1)[0]
+    left = center[:, 0] - rad_px
+    right = center[:, 0] + rad_px
+    top = center[:, 1] - rad_px
+    bottom = center[:, 1] + rad_px
+    return compute_tf_batch(left, right, top, bottom)
 
   else:
     raise RuntimeError(f"Unsupported method: {method}")
@@ -703,41 +887,59 @@ def project_3d_to_2d(pt,K,ob_in_cam):
   return projected.reshape(-1)[:2].round().astype(int)
 
 
-def draw_xyz_axis(color, ob_in_cam, scale=0.1, K=np.eye(3), thickness=3, transparency=0,is_input_rgb=False):
+def draw_xyz_axis(color, ob_in_cam, scale=0.1, K=np.eye(3), thickness=3, transparency=0, is_input_rgb=False, in_place=False):
   '''
-  @color: BGR
+  @color: BGR (or RGB if is_input_rgb=True)
   '''
-  if is_input_rgb:
-    color = cv2.cvtColor(color,cv2.COLOR_RGB2BGR)
-  xx = np.array([1,0,0,1]).astype(float)
-  yy = np.array([0,1,0,1]).astype(float)
-  zz = np.array([0,0,1,1]).astype(float)
-  xx[:3] = xx[:3]*scale
-  yy[:3] = yy[:3]*scale
-  zz[:3] = zz[:3]*scale
-  origin = tuple(project_3d_to_2d(np.array([0,0,0,1]), K, ob_in_cam))
+  xx = np.array([scale,0,0,1], dtype=float)
+  yy = np.array([0,scale,0,1], dtype=float)
+  zz = np.array([0,0,scale,1], dtype=float)
+  origin = tuple(project_3d_to_2d(np.array([0,0,0,1], dtype=float), K, ob_in_cam))
   xx = tuple(project_3d_to_2d(xx, K, ob_in_cam))
   yy = tuple(project_3d_to_2d(yy, K, ob_in_cam))
   zz = tuple(project_3d_to_2d(zz, K, ob_in_cam))
   line_type = cv2.LINE_AA
   arrow_len = 0
-  tmp = color.copy()
-  tmp1 = tmp.copy()
-  tmp1 = cv2.arrowedLine(tmp1, origin, xx, color=(0,0,255), thickness=thickness,line_type=line_type, tipLength=arrow_len)
-  mask = np.linalg.norm(tmp1-tmp, axis=-1)>0
-  tmp[mask] = tmp[mask]*transparency + tmp1[mask]*(1-transparency)
-  tmp1 = tmp.copy()
-  tmp1 = cv2.arrowedLine(tmp1, origin, yy, color=(0,255,0), thickness=thickness,line_type=line_type, tipLength=arrow_len)
-  mask = np.linalg.norm(tmp1-tmp, axis=-1)>0
-  tmp[mask] = tmp[mask]*transparency + tmp1[mask]*(1-transparency)
-  tmp1 = tmp.copy()
-  tmp1 = cv2.arrowedLine(tmp1, origin, zz, color=(255,0,0), thickness=thickness,line_type=line_type, tipLength=arrow_len)
-  mask = np.linalg.norm(tmp1-tmp, axis=-1)>0
-  tmp[mask] = tmp[mask]*transparency + tmp1[mask]*(1-transparency)
-  tmp = tmp.astype(np.uint8)
   if is_input_rgb:
-    tmp = cv2.cvtColor(tmp,cv2.COLOR_BGR2RGB)
+    axes = ((xx, (255, 0, 0)), (yy, (0, 255, 0)), (zz, (0, 0, 255)))
+  else:
+    axes = ((xx, (0, 0, 255)), (yy, (0, 255, 0)), (zz, (255, 0, 0)))
 
+  if in_place and isinstance(color, np.ndarray) and color.flags["C_CONTIGUOUS"] and color.flags["WRITEABLE"]:
+    tmp = color
+  else:
+    tmp = np.ascontiguousarray(color).copy()
+  if transparency <= 0:
+    for pt, col in axes:
+      cv2.arrowedLine(tmp, origin, pt, color=col, thickness=thickness, line_type=line_type, tipLength=arrow_len)
+    return tmp
+
+  # ROI-only alpha blend for transparency > 0 (avoids 3x full-frame float64 np.linalg.norm)
+  H, W = tmp.shape[:2]
+  pad = max(4, int(thickness) * 2 + 2)
+  alpha_new = float(1.0 - transparency)
+  alpha_old = float(transparency)
+  for pt, col in axes:
+    x0 = max(0, min(origin[0], pt[0]) - pad)
+    y0 = max(0, min(origin[1], pt[1]) - pad)
+    x1 = min(W, max(origin[0], pt[0]) + pad + 1)
+    y1 = min(H, max(origin[1], pt[1]) + pad + 1)
+    if x1 <= x0 or y1 <= y0:
+      continue
+    roi = tmp[y0:y1, x0:x1]
+    roi_drawn = roi.copy()
+    cv2.arrowedLine(
+      roi_drawn,
+      (origin[0] - x0, origin[1] - y0),
+      (pt[0] - x0, pt[1] - y0),
+      color=col,
+      thickness=thickness,
+      line_type=line_type,
+      tipLength=arrow_len,
+    )
+    changed = np.any(roi_drawn != roi, axis=-1)
+    if np.any(changed):
+      roi[changed] = (roi[changed] * alpha_old + roi_drawn[changed] * alpha_new).astype(np.uint8)
   return tmp
 
 

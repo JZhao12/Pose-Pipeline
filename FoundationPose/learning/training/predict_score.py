@@ -9,6 +9,7 @@
 
 import functools
 import os,sys,kornia
+import threading
 import time
 import numpy as np
 import torch
@@ -53,63 +54,80 @@ def vis_batch_data_scores(pose_data, ids, scores, pad_margin=5):
 
 
 
-@torch.no_grad()
-def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K, crop_ratio, normal_map=None, mesh_diameter=None, glctx=None, mesh_tensors=None, dataset:TripletH5Dataset=None, cfg=None):
-  logging.info("Welcome make_crop_data_batch")
+@torch.inference_mode()
+def make_crop_data_batch(render_size, ob_in_cams, mesh, rgb, depth, K, crop_ratio, normal_map=None, mesh_diameter=None, glctx=None, mesh_tensors=None, dataset:TripletH5Dataset=None, cfg=None, xyz_map=None):
   H,W = depth.shape[:2]
-
-  args = []
+  render_hw = (int(render_size[0]), int(render_size[1]))
+  input_resize = tuple(cfg['input_resize'])
+  use_normal = bool(cfg['use_normal'])
   method = 'box_3d'
-  tf_to_crops = compute_crop_window_tf_batch(pts=mesh.vertices, H=H, W=W, poses=ob_in_cams, K=K, crop_ratio=crop_ratio, out_size=(render_size[1], render_size[0]), method=method, mesh_diameter=mesh_diameter)
-  logging.info("make tf_to_crops done")
+  device = ob_in_cams.device if torch.is_tensor(ob_in_cams) else torch.device('cuda')
+  poseAs = ob_in_cams if (torch.is_tensor(ob_in_cams) and ob_in_cams.device == device and ob_in_cams.dtype == torch.float32) else torch.as_tensor(ob_in_cams, dtype=torch.float32, device=device)
+  K_t = K if (torch.is_tensor(K) and K.device == device and K.dtype == torch.float32) else torch.as_tensor(K, dtype=torch.float32, device=device)
 
-  B = len(ob_in_cams)
-  poseAs = torch.as_tensor(ob_in_cams, dtype=torch.float, device='cuda')
+  tf_to_crops = compute_crop_window_tf_batch(pts=None, H=H, W=W, poses=poseAs, K=K_t, crop_ratio=crop_ratio, out_size=(render_hw[1], render_hw[0]), method=method, mesh_diameter=mesh_diameter)
 
+  B = len(poseAs)
   bs = 512
-  rgb_rs = []
-  depth_rs = []
-  xyz_map_rs = []
+  bbox2d_ori = bbox2d_from_crop_tf(tf_to_crops, input_resize)
 
-  bbox2d_crop = torch.as_tensor(np.array([0, 0, cfg['input_resize'][0]-1, cfg['input_resize'][1]-1]).reshape(2,2), device='cuda', dtype=torch.float)
-  bbox2d_ori = transform_pts(bbox2d_crop, tf_to_crops.inverse()[:,None]).reshape(-1,4)
-
-  for b in range(0,len(ob_in_cams),bs):
+  if B <= bs:
     extra = {}
-    rgb_r, depth_r, normal_r = nvdiffrast_render(K=K, H=H, W=W, ob_in_cams=poseAs[b:b+bs], context='cuda', get_normal=cfg['use_normal'], glctx=glctx, mesh_tensors=mesh_tensors, output_size=cfg['input_resize'], bbox2d=bbox2d_ori[b:b+bs], use_light=True, extra=extra)
-    rgb_rs.append(rgb_r)
-    depth_rs.append(depth_r[...,None])
-    xyz_map_rs.append(extra['xyz_map'])
+    rgb_r, depth_r, normal_r = nvdiffrast_render(K=K, H=H, W=W, ob_in_cams=poseAs, context='cuda', get_normal=use_normal, glctx=glctx, mesh_tensors=mesh_tensors, output_size=input_resize, bbox2d=bbox2d_ori, use_light=True, extra=extra)
+    rgb_rs = rgb_r.permute(0,3,1,2) * 255.0
+    depth_rs = depth_r[...,None].permute(0,3,1,2)
+    xyz_map_rs = extra['xyz_map'].permute(0,3,1,2)
+  else:
+    rgb_rs_l = []
+    depth_rs_l = []
+    xyz_map_rs_l = []
+    for b in range(0, B, bs):
+      extra = {}
+      rgb_r, depth_r, normal_r = nvdiffrast_render(K=K, H=H, W=W, ob_in_cams=poseAs[b:b+bs], context='cuda', get_normal=use_normal, glctx=glctx, mesh_tensors=mesh_tensors, output_size=input_resize, bbox2d=bbox2d_ori[b:b+bs], use_light=True, extra=extra)
+      rgb_rs_l.append(rgb_r)
+      depth_rs_l.append(depth_r[...,None])
+      xyz_map_rs_l.append(extra['xyz_map'])
+    rgb_rs = torch.cat(rgb_rs_l, dim=0).permute(0,3,1,2) * 255.0
+    depth_rs = torch.cat(depth_rs_l, dim=0).permute(0,3,1,2)
+    xyz_map_rs = torch.cat(xyz_map_rs_l, dim=0).permute(0,3,1,2)
 
-  rgb_rs = torch.cat(rgb_rs, dim=0).permute(0,3,1,2) * 255
-  depth_rs = torch.cat(depth_rs, dim=0).permute(0,3,1,2)
-  xyz_map_rs = torch.cat(xyz_map_rs, dim=0).permute(0,3,1,2)  #(B,3,H,W)
-  logging.info("render done")
+  rgb_t = rgb if (torch.is_tensor(rgb) and rgb.device == device and rgb.dtype == torch.float32) else torch.as_tensor(rgb, dtype=torch.float32, device=device)
+  depth_t = depth if (torch.is_tensor(depth) and depth.device == device and depth.dtype == torch.float32) else torch.as_tensor(depth, dtype=torch.float32, device=device)
 
-  rgbBs = kornia.geometry.transform.warp_perspective(torch.as_tensor(rgb, dtype=torch.float, device='cuda').permute(2,0,1)[None].expand(B,-1,-1,-1), tf_to_crops, dsize=render_size, mode='bilinear', align_corners=False)
-  depthBs = kornia.geometry.transform.warp_perspective(torch.as_tensor(depth, dtype=torch.float, device='cuda')[None,None].expand(B,-1,-1,-1), tf_to_crops, dsize=render_size, mode='nearest', align_corners=False)
-  if rgb_rs.shape[-2:]!=cfg['input_resize']:
-    rgbAs = kornia.geometry.transform.warp_perspective(rgb_rs, tf_to_crops, dsize=render_size, mode='bilinear', align_corners=False)
-    depthAs = kornia.geometry.transform.warp_perspective(depth_rs, tf_to_crops, dsize=render_size, mode='nearest', align_corners=False)
+  # Compute full-frame xyz_map ONCE on GPU if caller didn't pass it, then crop directly
+  # (avoids warping 252 crops back up to full (H,W) -> depth2xyzmap_batch -> back down to 160x160!)
+  if xyz_map is None:
+    xyz_map_t = depth2xyzmap_batch(depth_t.unsqueeze(0), K_t.unsqueeze(0), zfar=np.inf)[0]
+  elif torch.is_tensor(xyz_map):
+    xyz_map_t = xyz_map.to(device=device, dtype=torch.float32)
+  else:
+    xyz_map_t = torch.from_numpy(np.ascontiguousarray(xyz_map)).to(device=device, non_blocking=True).float()
+
+  crop_grid = make_crop_grid_batch(tf_to_crops, (H, W), render_hw)
+  rgbBs = F.grid_sample(rgb_t.permute(2,0,1).unsqueeze(0).expand(B,-1,-1,-1), crop_grid, mode='bilinear', padding_mode='zeros', align_corners=False)
+  xyz_mapBs = F.grid_sample(xyz_map_t.permute(2,0,1).unsqueeze(0).expand(B,-1,-1,-1), crop_grid, mode='nearest', padding_mode='zeros', align_corners=False)
+  depthBs = xyz_mapBs[:, 2:3]
+
+  if tuple(rgb_rs.shape[-2:]) != input_resize:
+    rgbAs = F.grid_sample(rgb_rs, crop_grid, mode='bilinear', padding_mode='zeros', align_corners=False)
+    depthAs = F.grid_sample(depth_rs, crop_grid, mode='nearest', padding_mode='zeros', align_corners=False)
   else:
     rgbAs = rgb_rs
     depthAs = depth_rs
 
-  if xyz_map_rs.shape[-2:]!=cfg['input_resize']:
-    xyz_mapAs = kornia.geometry.transform.warp_perspective(xyz_map_rs, tf_to_crops, dsize=render_size, mode='nearest', align_corners=False)
+  if tuple(xyz_map_rs.shape[-2:]) != input_resize:
+    xyz_mapAs = F.grid_sample(xyz_map_rs, crop_grid, mode='nearest', padding_mode='zeros', align_corners=False)
   else:
     xyz_mapAs = xyz_map_rs
 
   normalAs = None
   normalBs = None
 
-  Ks = torch.as_tensor(K, dtype=torch.float, device='cuda').reshape(1,3,3).expand(len(rgbAs),3,3)
-  mesh_diameters = torch.ones((len(rgbAs)), dtype=torch.float, device='cuda')*mesh_diameter
+  Ks = K_t.reshape(1, 3, 3).expand(B, 3, 3)
+  mesh_diameters = torch.full((B,), float(mesh_diameter), dtype=torch.float32, device=device)
 
-  pose_data = BatchPoseData(rgbAs=rgbAs, rgbBs=rgbBs, depthAs=depthAs, depthBs=depthBs, normalAs=normalAs, normalBs=normalBs, poseA=poseAs, xyz_mapAs=xyz_mapAs, tf_to_crops=tf_to_crops, Ks=Ks, mesh_diameters=mesh_diameters)
+  pose_data = BatchPoseData(rgbAs=rgbAs, rgbBs=rgbBs, depthAs=depthAs, depthBs=depthBs, normalAs=normalAs, normalBs=normalBs, poseA=poseAs, xyz_mapAs=xyz_mapAs, xyz_mapBs=xyz_mapBs, tf_to_crops=tf_to_crops, Ks=Ks, mesh_diameters=mesh_diameters)
   pose_data = dataset.transform_batch(pose_data, H_ori=H, W_ori=W, bound=1)
-
-  logging.info("pose batch data done")
 
   return pose_data
 
@@ -156,44 +174,164 @@ class ScorePredictor:
     self.model.load_state_dict(ckpt)
 
     self.model.cuda().eval()
+    self._cfg_dict = OmegaConf.to_container(self.cfg, resolve=True)
+    self._cfg_dict['input_resize'] = tuple(int(v) for v in self._cfg_dict['input_resize'])
+    self._input_resize = self._cfg_dict['input_resize']
+    self._use_normal = bool(self._cfg_dict['use_normal'])
+    self._crop_ratio = float(self._cfg_dict['crop_ratio'])
+    self.dataset.cfg = self._cfg_dict
+    self._compiled_model = None
+    self._compile_attempted = False
+    self._score_graph_cache = {}
+    self._score_graph_lock = threading.Lock()
     logging.info("init done")
 
+  def _get_infer_model(self):
+    det_on = bool(
+      hasattr(torch, 'are_deterministic_algorithms_enabled')
+      and torch.are_deterministic_algorithms_enabled()
+    )
+    if det_on or getattr(self.model, 'training', False) or not torch.cuda.is_available():
+      return self.model
+    compiled = getattr(self, '_compiled_model', None)
+    if compiled is not None:
+      return compiled
+    if getattr(self, '_compile_attempted', False):
+      return self.model
+    self._compile_attempted = True
+    try:
+      try:
+        from src.config import ensure_writable_compile_cache, is_torch_compile_enabled
+      except ImportError:
+        from config import ensure_writable_compile_cache, is_torch_compile_enabled
+      if is_torch_compile_enabled(deterministic=det_on) and hasattr(torch, 'compile'):
+        ensure_writable_compile_cache()
+        self._compiled_model = torch.compile(self.model, mode='default')
+        return self._compiled_model
+    except Exception as exc:
+      logging.debug(f"ScorePredictor torch.compile 跳过：{exc}")
+    return self.model
+
+
+  def _model_device(self) -> torch.device:
+    try:
+      return next(self.model.parameters()).device
+    except StopIteration:
+      return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+  def clear_runtime_caches(self) -> None:
+    with self._score_graph_lock:
+      for ent in self._score_graph_cache.values():
+        if isinstance(ent, list) and len(ent) >= 6 and ent[5] is not None:
+          try:
+            ent[5].synchronize()
+          except Exception:
+            pass
+      self._score_graph_cache.clear()
+    self._compiled_model = None
+    self._compile_attempted = False
+    self._graph_pool = None
+
+  def _forward_score(self, A: torch.Tensor, B: torch.Tensor):
+    '''ScoreNet forward with CUDA Graph replay for fixed small batches (2..16: Flip Watchdog / Tier-1 / Gate) and torch.compile for large batches.'''
+    L = int(A.shape[0])
+    if 2 <= L <= 16 and A.is_cuda and not torch.cuda.is_current_stream_capturing():
+      det_flag = bool(torch.are_deterministic_algorithms_enabled()) if hasattr(torch, 'are_deterministic_algorithms_enabled') else False
+      cudnn_tf32 = bool(getattr(torch.backends.cudnn, 'allow_tf32', False))
+      matmul_tf32 = bool(getattr(getattr(torch.backends.cuda, 'matmul', None), 'allow_tf32', False))
+      key = (
+        id(self.model), bool(getattr(self.model, 'training', False)),
+        tuple(A.shape), tuple(B.shape), A.dtype, B.dtype, A.device, B.device, bool(self.amp), det_flag,
+        bool(torch.backends.cudnn.deterministic), bool(torch.backends.cudnn.benchmark),
+        cudnn_tf32, matmul_tf32,
+      )
+      with self._score_graph_lock:
+        entry = self._score_graph_cache.get(key)
+        if entry is None:
+          try:
+            sA = A.contiguous().clone()
+            sB = B.contiguous().clone()
+            ws = torch.cuda.Stream(device=A.device)
+            ws.wait_stream(torch.cuda.current_stream(device=A.device))
+            with torch.cuda.stream(ws):
+              for _ in range(2):
+                with torch.amp.autocast('cuda', enabled=self.amp):
+                  _ = self.model(sA, sB, L=L)
+            torch.cuda.current_stream(device=A.device).wait_stream(ws)
+            if len(self._score_graph_cache) >= 8:
+              for ent in self._score_graph_cache.values():
+                if isinstance(ent, list) and len(ent) >= 6 and ent[5] is not None:
+                  try:
+                    ent[5].synchronize()
+                  except Exception:
+                    pass
+              self._score_graph_cache.clear()
+            pool = getattr(self, '_graph_pool', None)
+            if pool is None:
+              pool = torch.cuda.graph_pool_handle()
+              self._graph_pool = pool
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g, pool=pool):
+              with torch.amp.autocast('cuda', enabled=self.amp):
+                s_out = self.model(sA, sB, L=L)
+            ev = torch.cuda.Event()
+            entry = [g, sA, sB, s_out, None, ev]
+            self._score_graph_cache[key] = entry
+          except torch.cuda.OutOfMemoryError as exc_oom:
+            logging.warning(f"ScoreNet CUDA Graph 捕获 OOM，本次降级普通前向（不永久拉黑）：{exc_oom}")
+            entry = False
+          except Exception as exc_g:
+            logging.warning(f"ScoreNet CUDA Graph 捕获失败，该形状降级普通前向：{exc_g}")
+            entry = False
+            self._score_graph_cache[key] = entry
+        if entry:
+          g, sA, sB, s_out, last_s, ev = entry
+          cur_s = torch.cuda.current_stream(device=A.device)
+          if last_s is not None and last_s != cur_s:
+            cur_s.wait_event(ev)
+          sA.copy_(A)
+          sB.copy_(B)
+          g.replay()
+          res = {"score_logit": s_out["score_logit"].float().clone()}
+          ev.record(cur_s)
+          entry[4] = cur_s
+          return res
+    model_fn = self._get_infer_model() if A.is_cuda else self.model
+    with torch.amp.autocast('cuda', enabled=self.amp):
+      return model_fn(A, B, L=L)
 
   @torch.inference_mode()
-  def predict(self, rgb, depth, K, ob_in_cams, normal_map=None, get_vis=False, mesh=None, mesh_tensors=None, glctx=None, mesh_diameter=None):
+  def predict(self, rgb, depth, K, ob_in_cams, normal_map=None, get_vis=False, mesh=None, mesh_tensors=None, glctx=None, mesh_diameter=None, xyz_map=None):
     '''
     @rgb: np array (H,W,3)
     '''
-    logging.info(f"ob_in_cams:{ob_in_cams.shape}")
-    ob_in_cams = torch.as_tensor(ob_in_cams, dtype=torch.float, device='cuda')
+    device = self._model_device()
+    ob_in_cams = ob_in_cams if (torch.is_tensor(ob_in_cams) and ob_in_cams.device == device and ob_in_cams.dtype == torch.float32) else torch.as_tensor(ob_in_cams, dtype=torch.float32, device=device)
+    if len(ob_in_cams) == 0:
+      return torch.zeros((0,), dtype=torch.float32, device=device), None
 
-    logging.info(f'self.cfg.use_normal:{self.cfg.use_normal}')
-    if not self.cfg.use_normal:
+    if not self._use_normal:
       normal_map = None
-
-    logging.info("making cropped data")
 
     if mesh_tensors is None:
       mesh_tensors = make_mesh_tensors(mesh)
 
-    rgb = torch.as_tensor(rgb, device='cuda', dtype=torch.float)
-    depth = torch.as_tensor(depth, device='cuda', dtype=torch.float)
+    rgb_t = rgb.to(device=device, dtype=torch.float32) if torch.is_tensor(rgb) else torch.from_numpy(np.ascontiguousarray(rgb)).to(device=device, non_blocking=True).float()
+    depth_t = depth.to(device=device, dtype=torch.float32) if torch.is_tensor(depth) else torch.from_numpy(np.ascontiguousarray(depth)).to(device=device, non_blocking=True).float()
 
-    pose_data = make_crop_data_batch(self.cfg.input_resize, ob_in_cams, mesh, rgb, depth, K, crop_ratio=self.cfg['crop_ratio'], glctx=glctx, mesh_tensors=mesh_tensors, dataset=self.dataset, cfg=self.cfg, mesh_diameter=mesh_diameter)
+    pose_data = make_crop_data_batch(self._input_resize, ob_in_cams, mesh, rgb_t, depth_t, K, crop_ratio=self._crop_ratio, glctx=glctx, mesh_tensors=mesh_tensors, dataset=self.dataset, cfg=self._cfg_dict, mesh_diameter=mesh_diameter, xyz_map=xyz_map)
 
     def find_best_among_pairs(pose_data:BatchPoseData):
-      logging.info(f'pose_data.rgbAs.shape[0]: {pose_data.rgbAs.shape[0]}')
       ids = []
       scores = []
       bs = min(pose_data.rgbAs.shape[0], 256)
       for b in range(0, pose_data.rgbAs.shape[0], bs):
-        A = torch.cat([pose_data.rgbAs[b:b+bs].cuda(), pose_data.xyz_mapAs[b:b+bs].cuda()], dim=1).float()
-        B = torch.cat([pose_data.rgbBs[b:b+bs].cuda(), pose_data.xyz_mapBs[b:b+bs].cuda()], dim=1).float()
+        A = torch.cat([pose_data.rgbAs[b:b+bs], pose_data.xyz_mapAs[b:b+bs]], dim=1)
+        B = torch.cat([pose_data.rgbBs[b:b+bs], pose_data.xyz_mapBs[b:b+bs]], dim=1)
         if pose_data.normalAs is not None:
-          A = torch.cat([A, pose_data.normalAs[b:b+bs].cuda().float()], dim=1)
-          B = torch.cat([B, pose_data.normalBs[b:b+bs].cuda().float()], dim=1)
-        with torch.amp.autocast('cuda', enabled=self.amp):
-          output = self.model(A, B, L=len(A))
+          A = torch.cat([A, pose_data.normalAs[b:b+bs].float()], dim=1)
+          B = torch.cat([B, pose_data.normalBs[b:b+bs].float()], dim=1)
+        output = self._forward_score(A, B)
         scores_cur = output["score_logit"].float().reshape(-1)
         ids.append(scores_cur.argmax()+b)
         scores.append(scores_cur)
@@ -202,25 +340,30 @@ class ScorePredictor:
       return ids, scores
 
     pose_data_iter = pose_data
-    global_ids = torch.arange(len(ob_in_cams), device='cuda', dtype=torch.long)
-    scores_global = torch.zeros((len(ob_in_cams)), dtype=torch.float, device='cuda')
+    global_ids = torch.arange(len(ob_in_cams), device=device, dtype=torch.long)
+    scores_global = torch.full((len(ob_in_cams),), float('-inf'), dtype=torch.float32, device=device)
 
+    round_idx = 0
     while 1:
       ids, scores = find_best_among_pairs(pose_data_iter)
+      if round_idx == 0:
+        scores_global[global_ids] = scores
+      else:
+        # 保证晋级轮次分数严格高于此前全集最大值，彻底杜绝负 logit<-100 反转排序与 C2F Top-K 全零截断
+        finite_prev = scores_global[torch.isfinite(scores_global)]
+        prev_max = float(finite_prev.max().item()) if finite_prev.numel() > 0 else 0.0
+        cur_min = float(scores.min().item()) if scores.numel() > 0 else 0.0
+        offset = max(100.0, (prev_max - cur_min) + 10.0)
+        scores_global[global_ids] = scores + offset
       if len(ids)==1:
-        scores_global[global_ids] = scores + 100
         break
+      round_idx += 1
       global_ids = global_ids[ids]
       pose_data_iter = pose_data.select_by_indices(global_ids)
 
     scores = scores_global
 
-    logging.info(f'forward done')
-    torch.cuda.empty_cache()
-
     if get_vis:
-      logging.info("get_vis...")
-      canvas = []
       ids = scores.argsort(descending=True)
       canvas = vis_batch_data_scores(pose_data, ids=ids, scores=scores)
       return scores, canvas

@@ -71,13 +71,13 @@ gt_mask = read_mask({gt_mask_path!r}) > 0
 svc = CNOSService(cache_dir={cache_dir!r})
 cfg = TemplateRenderConfig(radius=0.4, light_intensity=1.0, img_size=(rgb.shape[0], rgb.shape[1]))
 
-# 1. 首次渲染并提取特征
+# 1. 首次渲染并提取特征（默认 level1 = 162 视角）
 feats1 = svc.prepare_object("medbox", {mesh_path!r}, K=K, render_cfg=cfg)
 tpl_dir = os.path.join({cache_dir!r}, "medbox")
 pngs = sorted(glob.glob(os.path.join(tpl_dir, "*.png")))
-assert len(pngs) == 42, f"expected 42 templates, got {{len(pngs)}}"
+assert len(pngs) == 162, f"expected 162 templates, got {{len(pngs)}}"
 non_empty = sum(1 for p in pngs if Image.open(p).getbbox() is not None)
-assert non_empty == 42, f"only {{non_empty}}/42 templates non-empty"
+assert non_empty == 162, f"only {{non_empty}}/162 templates non-empty"
 assert os.path.isfile(os.path.join(tpl_dir, "ref_feats.pt"))
 
 # 2. 第二次 prepare_object 应直接命中内存缓存
@@ -165,7 +165,7 @@ try:
 
     # 2. 在线抓帧分割 + 一键注册并启动追踪
     backend.request_segment(auto_track=True)
-    assert wait_until(lambda: backend.state == OnlineState.TRACKING or bool(errors), timeout=120.0), f"errors={{errors}}"
+    assert wait_until(lambda: (backend.state == OnlineState.TRACKING and len(poses_seen) >= 1) or bool(errors), timeout=120.0), f"errors={{errors}}"
     assert not errors, f"segment/register errors: {{errors}}"
     assert backend.state == OnlineState.TRACKING
     assert len(poses_seen) >= 1
@@ -215,6 +215,7 @@ finally:
     assert "ONLINE_GPU_E2E_OK" in out
 
 
+@pytest.mark.realsense
 @pytest.mark.skipif(not _has_realsense(), reason="未检测到已连接的 Intel RealSense 设备")
 def test_realsense_source_live_metric_depth():
     """在真实连接的 RealSense 上实测 RealSenseSource 取流，校验米制深度量纲正确（彻底杜绝毫米误用）。"""

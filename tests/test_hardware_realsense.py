@@ -33,6 +33,7 @@ def test_capture_realsense_param_guards(tmp_path):
     assert not out_dir.exists()
 
 
+@pytest.mark.realsense
 @pytest.mark.skipif(not _has_realsense(), reason="未检测到已连接的 Intel RealSense 设备")
 def test_realsense_d435f_headless_capture_and_reader_roundtrip(tmp_path):
     """在真实连接的 D435F 上无头采集 5 帧，校验 RGB/Depth/cam_K/depth_scale 及下游读取兼容性。"""

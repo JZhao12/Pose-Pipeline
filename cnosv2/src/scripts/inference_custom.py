@@ -110,7 +110,7 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
     template_paths = sorted(glob.glob(f"{template_dir}/*.png"))
     if not template_paths:
         raise FileNotFoundError(f"{template_dir} 下没有模板 png，请先运行 src/scripts/render_pipeline.sh <物体名>")
-    boxes, templates = [], []
+    boxes, templates, masks_list = [], [], []
     for path in template_paths:
         image = Image.open(path)
         bbox = image.getbbox()
@@ -120,28 +120,32 @@ def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshol
         boxes.append(bbox)
         if image.mode in ("RGBA", "LA"):
             rgba = np.array(image.convert("RGBA"), dtype=np.float32)
-            alpha_ch = rgba[..., 3:4] / 255.0
-            rgb_np = (rgba[..., :3] * alpha_ch) / 255.0
+            alpha_ch = rgba[..., 3] / 255.0
+            rgb_np = rgba[..., :3] / 255.0
         else:
             rgb_np = np.array(image.convert("RGB"), dtype=np.float32) / 255.0
+            alpha_ch = (rgb_np.max(axis=-1) > 1e-4).astype(np.float32)
         templates.append(torch.from_numpy(rgb_np).float())
+        masks_list.append(torch.from_numpy(alpha_ch).float())
     if not templates:
         raise RuntimeError(f"{template_dir} 下所有模板都是空图，渲染可能失败")
     templates = torch.stack(templates).permute(0, 3, 1, 2)
+    masks_t = torch.stack(masks_list)
     boxes = torch.tensor(np.array(boxes))
-    
+
+    # 与查询分支严格一致：先做 ImageNet 归一化，再用 alpha mask 屏蔽背景并按 0.0 补边（消除 ~2σ 域差）
+    imagenet_norm = T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
+    templates_norm_full = imagenet_norm(templates)
+
     processing_config = OmegaConf.create(
         {
             "image_size": 224,
         }
     )
     proposal_processor = CropResizePad(processing_config.image_size)
-    templates = proposal_processor(images=templates, boxes=boxes).to(device)
+    templates_norm = proposal_processor(images=templates_norm_full, boxes=boxes, masks=masks_t).to(device)
     os.makedirs(f"{template_dir}/cnos_results", exist_ok=True)
-    save_image(templates, f"{template_dir}/cnos_results/templates.png", nrow=7)
-    # 与查询分支 CustomDINOv3.rgb_normalize 保持一致的 ImageNet 归一化
-    imagenet_norm = T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
-    templates_norm = imagenet_norm(templates)
+    save_image(proposal_processor(images=templates, boxes=boxes, masks=masks_t), f"{template_dir}/cnos_results/templates.png", nrow=7)
     ref_feats = model.descriptor_model.compute_features(
                     templates_norm, token_name="x_norm_clstoken"
                 )

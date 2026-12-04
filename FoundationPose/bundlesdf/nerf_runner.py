@@ -7,7 +7,7 @@
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
 
 
-import os, sys,copy,cv2,itertools,uuid,joblib,uuid
+import os, sys,copy,cv2,itertools,uuid,joblib,logging
 import shutil
 from datetime import datetime
 import numpy as np
@@ -21,12 +21,79 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import pickle
-import matplotlib.pyplot as plt
-code_dir = os.path.dirname(os.path.realpath(__file__))
-sys.path.append(f'{code_dir}/../')
-sys.path.append(f'{code_dir}')
-from nerf_helpers import *
+_code_dir = os.path.dirname(os.path.realpath(__file__))
+_fp_dir = os.path.abspath(os.path.join(_code_dir, '..'))
+for _p in (_fp_dir, _code_dir):
+  if _p not in sys.path:
+    sys.path.append(_p)
+from bundlesdf.nerf_helpers import *
 from Utils import *
+
+
+def _resolve_cancel_exc_cls_nerf(cancel_exc_cls=None):
+  if cancel_exc_cls is not None:
+    return cancel_exc_cls
+  for mod_name in ("model_free.types", "src.model_free.types"):
+    mod = sys.modules.get(mod_name)
+    if mod is not None and hasattr(mod, "ReconstructionCancelledError"):
+      return getattr(mod, "ReconstructionCancelledError")
+  try:
+    from model_free.types import ReconstructionCancelledError
+    return ReconstructionCancelledError
+  except Exception:
+    return RuntimeError
+
+
+def _check_cancel_nerf(cancel_event=None, cancel_exc_cls=None):
+  if cancel_event is not None and cancel_event.is_set():
+    exc_cls = _resolve_cancel_exc_cls_nerf(cancel_exc_cls)
+    raise exc_cls("Neural Object Field training cancelled")
+
+
+def _cublas_deterministic_supported():
+  if not torch.cuda.is_available() or not torch.cuda.is_initialized():
+    return True
+  if not hasattr(torch, "use_deterministic_algorithms"):
+    return True
+  prev_det = torch.are_deterministic_algorithms_enabled()
+  prev_warn = (
+    torch.is_deterministic_algorithms_warn_only_enabled()
+    if hasattr(torch, "is_deterministic_algorithms_warn_only_enabled")
+    else False
+  )
+  try:
+    torch.use_deterministic_algorithms(True, warn_only=False)
+    a = torch.zeros((1, 3, 3), device="cuda", dtype=torch.float32)
+    b = torch.zeros((1, 3, 3), device="cuda", dtype=torch.float32)
+    _ = torch.bmm(a, b)
+    m = torch.zeros((4, 4), device="cuda", dtype=torch.float32)
+    _ = m @ m
+    return True
+  except RuntimeError:
+    return False
+  finally:
+    try:
+      torch.use_deterministic_algorithms(prev_det, warn_only=prev_warn)
+    except TypeError:
+      torch.use_deterministic_algorithms(prev_det)
+
+
+def _safe_set_seed(random_seed=0):
+  if not torch.cuda.is_initialized() or _cublas_deterministic_supported():
+    set_seed(random_seed)
+    return
+  random_seed = int(random_seed)
+  np.random.seed(random_seed)
+  random.seed(random_seed)
+  torch.manual_seed(random_seed)
+  torch.cuda.manual_seed_all(random_seed)
+  torch.backends.cudnn.deterministic = True
+  torch.backends.cudnn.benchmark = False
+  if hasattr(torch, "use_deterministic_algorithms"):
+    try:
+      torch.use_deterministic_algorithms(True, warn_only=True)
+    except TypeError:
+      pass
 
 
 def batchify(fn, chunk):
@@ -113,9 +180,9 @@ class DataLoader:
 
 class NerfRunner:
   def __init__(self,cfg,images,depths,masks,normal_maps,poses,K,_run=None,occ_masks=None,build_octree_pcd=None):
-    set_seed(0)
+    _safe_set_seed(0)
     self.cfg = cfg
-    self.cfg['tv_loss_weight'] = eval(str(self.cfg['tv_loss_weight']))
+    self.cfg['tv_loss_weight'] = float(self.cfg['tv_loss_weight'])
     self._run = _run
     self.images = images
     self.depths = depths
@@ -127,7 +194,11 @@ class NerfRunner:
     self.mesh = None
     self.train_pose = False
     self.N_iters = self.cfg['n_step']+1
-    self.build_octree_pts = np.asarray(build_octree_pcd.points).copy()   # Make it pickable
+    self.build_octree_pts = (
+      np.asarray(build_octree_pcd.points).copy()
+      if build_octree_pcd is not None
+      else np.zeros((0, 3), dtype=np.float32)
+    )
 
     down_scale_ratio = cfg['down_scale_ratio']
     self.down_scale = np.ones((2),dtype=np.float32)
@@ -158,7 +229,7 @@ class NerfRunner:
     self.create_nerf()
     self.create_optimizer()
 
-    self.amp_scaler = torch.cuda.amp.GradScaler(enabled=self.cfg['amp'])
+    self.amp_scaler = torch.amp.GradScaler("cuda", enabled=self.cfg['amp'])
 
     self.global_step = 0
 
@@ -173,28 +244,34 @@ class NerfRunner:
     rays_ = []
     for i_mask in range(len(self.masks)):
       rays = self.make_frame_rays(i_mask)
-      rays_.append(rays)
+      if len(rays) > 0:
+        rays_.append(rays)
+    if len(rays_) == 0:
+      raise RuntimeError("No valid rays generated for NerfRunner")
     rays = np.concatenate(rays_, axis=0)
 
-    if self.cfg['denoise_depth_use_octree_cloud']:
+    if self.cfg['denoise_depth_use_octree_cloud'] and len(self.build_octree_pts) > 0:
       logging.info("denoise cloud")
       mask = (rays[:,self.ray_mask_slice]>0) & (rays[:,self.ray_depth_slice]<=self.cfg['far']*self.cfg['sc_factor'])
-      rays_dir = rays[mask][:,self.ray_dir_slice]
-      rays_depth = rays[mask][:,self.ray_depth_slice]
-      pts3d = rays_dir*rays_depth.reshape(-1,1)
-      frame_ids = rays[mask][:,self.ray_frame_id_slice].astype(int)
-      pts3d_w = (self.poses[frame_ids]@to_homo(pts3d)[...,None])[:,:3,0]
-      logging.info(f"Denoising rays based on octree cloud")
+      if np.any(mask):
+        rays_dir = rays[mask][:,self.ray_dir_slice]
+        rays_depth = rays[mask][:,self.ray_depth_slice]
+        pts3d = rays_dir*rays_depth.reshape(-1,1)
+        frame_ids = rays[mask][:,self.ray_frame_id_slice].astype(int)
+        pts3d_w = (self.poses[frame_ids]@to_homo(pts3d)[...,None])[:,:3,0]
+        logging.info(f"Denoising rays based on octree cloud")
 
-      kdtree = cKDTree(self.build_octree_pts)
-      dists,indices = kdtree.query(pts3d_w,k=1,workers=-1)
-      bad_mask = dists>0.02*self.cfg['sc_factor']
-      bad_ids = np.arange(len(rays))[mask][bad_mask]
-      rays[bad_ids,self.ray_depth_slice] = BAD_DEPTH*self.cfg['sc_factor']
-      rays[bad_ids, self.ray_type_slice] = 1
-      rays = rays[rays[:,self.ray_type_slice]==0]
-      logging.info(f"bad_mask#={bad_mask.sum()}")
+        kdtree = cKDTree(self.build_octree_pts)
+        dists,indices = kdtree.query(pts3d_w,k=1,workers=-1)
+        bad_mask = dists>0.02*self.cfg['sc_factor']
+        bad_ids = np.arange(len(rays))[mask][bad_mask]
+        rays[bad_ids,self.ray_depth_slice] = BAD_DEPTH*self.cfg['sc_factor']
+        rays[bad_ids, self.ray_type_slice] = 1
+        rays = rays[rays[:,self.ray_type_slice]==0]
+        logging.info(f"bad_mask#={bad_mask.sum()}")
 
+    if len(rays) == 0:
+      raise RuntimeError("No valid rays remaining after octree denoising")
     rays = torch.tensor(rays, dtype=torch.float).cuda()
 
     self.rays = rays
@@ -279,7 +356,7 @@ class NerfRunner:
       if self.occ_masks is not None:
         mask[self.occ_masks[frame_id]>0] = 0
     else:
-      dilate = 60//down_scale_ratio
+      dilate = max(1, 60//down_scale_ratio)
       kernel = np.ones((dilate, dilate), np.uint8)
       mask = cv2.dilate(mask.astype(np.uint8), kernel, iterations=1)
       if self.occ_masks is not None:
@@ -300,7 +377,7 @@ class NerfRunner:
       self.ray_near_slice = 10
       self.ray_far_slice = 11
 
-    if self.cfg['use_octree']:
+    if self.cfg['use_octree'] and len(cur_rays) > 0:
       rays_o_world = (self.poses[frame_id]@to_homo(np.zeros((len(cur_rays),3))).T).T[:,:3]
       rays_o_world = torch.from_numpy(rays_o_world).cuda().float()
       rays_unit_d_cam = cur_rays[:,:3]/np.linalg.norm(cur_rays[:,:3],axis=-1).reshape(-1,1)
@@ -309,6 +386,8 @@ class NerfRunner:
 
       vox_size = self.cfg['octree_raytracing_voxel_size']*self.cfg['sc_factor']
       level = int(np.floor(np.log2(2.0/vox_size)))
+      if self.octree_m is not None:
+        level = max(0, min(int(self.octree_m.max_level), level))
       near,far,_,ray_depths_in_out = self.octree_m.ray_trace(rays_o_world,rays_d_world,level=level)
       near = near.cpu().numpy()
       valid = (near>0).reshape(-1)
@@ -318,6 +397,8 @@ class NerfRunner:
 
 
   def build_octree(self):
+    if len(self.build_octree_pts) == 0:
+      raise RuntimeError("build_octree received empty point cloud")
     if self.cfg['save_octree_clouds']:
       dir = f"{self.cfg['save_dir']}/build_octree_cloud.ply"
       pcd = toOpen3dCloud(self.build_octree_pts)
@@ -327,12 +408,13 @@ class NerfRunner:
     pts = torch.tensor(self.build_octree_pts).cuda().float()                   # Must be within [-1,1]
     octree_smallest_voxel_size = self.cfg['octree_smallest_voxel_size']*self.cfg['sc_factor']
     finest_n_voxels = 2.0/octree_smallest_voxel_size
-    max_level = int(np.round(np.log2(finest_n_voxels)))
+    max_level = max(1, int(np.round(np.log2(finest_n_voxels))))
     octree_smallest_voxel_size = 2.0/(2**max_level)
 
     #################### Dilate
-    dilate_radius = int(np.round(self.cfg['octree_dilate_size']/octree_smallest_voxel_size))
-    dilate_radius = max(1, dilate_radius)
+    dilate_size_norm = float(self.cfg['octree_dilate_size']) * float(self.cfg['sc_factor'])
+    dilate_radius = int(np.round(dilate_size_norm / octree_smallest_voxel_size))
+    dilate_radius = max(1, min(dilate_radius, 4))
     logging.info(f"Octree voxel dilate_radius:{dilate_radius}")
     shifts = []
     for dx in [-1,0,1]:
@@ -367,6 +449,8 @@ class NerfRunner:
         self._run.add_artifact(dir)
     vox_size = self.cfg['octree_raytracing_voxel_size']*self.cfg['sc_factor']
     level = int(np.round(np.log2(2.0/vox_size)))
+    if self.octree_m is not None:
+      level = max(0, min(int(self.octree_m.max_level), level))
     if self.cfg['save_octree_clouds']:
       dir = f"{self.cfg['save_dir']}/octree_boxes_ray_tracing_level.ply"
       m = self.octree_m.draw(level=level,method='point')
@@ -416,7 +500,7 @@ class NerfRunner:
     dir1 = copy.deepcopy(dir)
     dir = f'{os.path.dirname(out_file)}/model_latest.pth'
     if dir1!=dir:
-      os.system(f'cp {dir1} {dir}')
+      shutil.copyfile(dir1, dir)
     if self._run is not None:
       self._run.add_artifact(dir)
 
@@ -493,10 +577,11 @@ class NerfRunner:
   def get_truncation(self):
     '''Annearl truncation over training
     '''
+    n_step = max(1, int(self.cfg['n_step']))
     if self.cfg['trunc_decay_type']=='linear':
-      truncation = self.cfg['trunc_start'] - (self.cfg['trunc_start']-self.cfg['trunc']) * float(self.global_step)/self.cfg['n_step']
+      truncation = self.cfg['trunc_start'] - (self.cfg['trunc_start']-self.cfg['trunc']) * float(self.global_step)/n_step
     elif self.cfg['trunc_decay_type']=='exp':
-      lamb = np.log(self.cfg['trunc']/self.cfg['trunc_start']) / (self.cfg['n_step']/4)
+      lamb = np.log(self.cfg['trunc']/self.cfg['trunc_start']) / (n_step/4.0)
       truncation = self.cfg['trunc_start']*np.exp(self.global_step*lamb)
       truncation = max(truncation,self.cfg['trunc'])
     else:
@@ -592,10 +677,10 @@ class NerfRunner:
     if self.global_step%10==0 and self.global_step>0:
       self.schedule_lr()
 
-    if self.global_step%self.cfg['i_weights']==0 and self.global_step>0:
+    if self.cfg.get('i_weights', 0)>0 and self.global_step%self.cfg['i_weights']==0 and self.global_step>0:
       self.save_weights(out_file=os.path.join(self.cfg['save_dir'], f'model_latest.pth'), models=self.models)
 
-    if self.global_step % self.cfg['i_img'] == 0 and self.global_step>0:
+    if self.cfg.get('i_img', 0)>0 and self.global_step % self.cfg['i_img'] == 0 and self.global_step>0:
       ids = torch.unique(self.rays[:, self.ray_frame_id_slice]).data.cpu().numpy().astype(int).tolist()
       ids.sort()
       last = ids[-1]
@@ -621,7 +706,7 @@ class NerfRunner:
         self._run.add_artifact(dir)
 
 
-    if self.global_step%self.cfg['i_print']==0:
+    if self.cfg.get('i_print', 0)>0 and self.global_step%self.cfg['i_print']==0:
       msg = f"Iter: {self.global_step}, valid_samples: {valid_samples.sum()}/{torch.numel(valid_samples)}, valid_rays: {valid_rays.sum()}/{torch.numel(valid_rays)}, "
       metrics = {
         'loss':loss.item(),
@@ -651,7 +736,7 @@ class NerfRunner:
         for k in metrics.keys():
           self._run.log_scalar(k,metrics[k],self.global_step)
 
-    if self.global_step % self.cfg['i_mesh'] == 0 and self.global_step > 0:
+    if self.cfg.get('i_mesh', 0)>0 and self.global_step % self.cfg['i_mesh'] == 0 and self.global_step > 0:
       with torch.no_grad():
         model = self.models['model_fine'] if self.models['model_fine'] is not None else self.models['model']
         mesh = self.extract_mesh(isolevel=0, voxel_size=self.cfg['mesh_resolution'])
@@ -671,7 +756,7 @@ class NerfRunner:
           if self._run is not None:
             self._run.add_artifact(dir)
 
-    if self.global_step % self.cfg['i_pose'] == 0 and self.global_step > 0:
+    if self.cfg.get('i_pose', 0)>0 and self.global_step % self.cfg['i_pose'] == 0 and self.global_step > 0:
       if self.models['pose_array'] is not None:
         optimized_poses,offset = get_optimized_poses_in_real_world(self.poses,self.models['pose_array'],translation=self.cfg['translation'],sc_factor=self.cfg['sc_factor'])
       else:
@@ -682,11 +767,13 @@ class NerfRunner:
         self._run.add_artifact(dir)
 
 
-  def train(self):
-    set_seed(0)
+  def train(self, cancel_event=None, cancel_exc_cls=None):
+    _safe_set_seed(0)
 
+    log_interval = max(1, self.N_iters//10)
     for iter in range(self.N_iters):
-      if iter%(self.N_iters//10)==0:
+      _check_cancel_nerf(cancel_event, cancel_exc_cls)
+      if iter%log_interval==0:
         logging.info(f'train progress {iter}/{self.N_iters}')
       batch = next(self.data_loader)
       self.train_loop(batch.cuda())
@@ -775,6 +862,8 @@ class NerfRunner:
     viewdirs_w = (tf[:,:3,:3]@viewdirs[:,None].permute(0,2,1))[:,:3,0]
     voxel_size = self.cfg['octree_raytracing_voxel_size']*self.cfg['sc_factor']
     level = int(np.floor(np.log2(2.0/voxel_size)))
+    if self.octree_m is not None:
+      level = max(0, min(int(self.octree_m.max_level), level))
     near,far,_,depths_in_out = self.octree_m.ray_trace(rays_o_w,viewdirs_w,level=level,debug=0)
     z_vals,_ = self.sample_rays_uniform_occupied_voxels(rays_d=viewdirs,depths_in_out=depths_in_out,lindisp=lindisp,perturb=perturb, depths=depth, N_samples=self.cfg['N_samples'])
 
@@ -959,14 +1048,12 @@ class NerfRunner:
     valid_samples = valid_samples.bool() & (torch.abs(inputs_flat)<=1).all(dim=-1).view(N_ray,N_sample).bool()
 
     embedded = torch.zeros((inputs_flat.shape[0],self.models['embed_fn'].out_dim), device=inputs_flat.device)
-    if valid_samples is None:
-      valid_samples = torch.ones((N_ray,N_sample), dtype=torch.bool, device=inputs_flat.device)
 
     if get_normals:
       if inputs_flat.requires_grad==False:
         inputs_flat.requires_grad = True
 
-    with torch.cuda.amp.autocast(enabled=self.cfg['amp']):
+    with torch.amp.autocast("cuda", enabled=self.cfg['amp']):
       if self.cfg['i_embed'] in [3]:
         embedded[valid_samples.reshape(-1)], valid_samples_embed = self.models['embed_fn'](inputs_flat[valid_samples.reshape(-1)])
         valid_samples = valid_samples.reshape(-1)
@@ -1000,7 +1087,7 @@ class NerfRunner:
       embedded = torch.cat([embedded, embedded_dirs_flat], -1)
 
     outputs_flat = []
-    with torch.cuda.amp.autocast(enabled=self.cfg['amp']):
+    with torch.amp.autocast("cuda", enabled=self.cfg['amp']):
       chunk = self.cfg['netchunk']
       for i in range(0,embedded.shape[0],chunk):
         out = self.models['model'](embedded[i:i+chunk])
@@ -1030,7 +1117,7 @@ class NerfRunner:
     if not inputs_flat.requires_grad:
       inputs_flat.requires_grad = True
 
-    with torch.cuda.amp.autocast(enabled=self.cfg['amp']):
+    with torch.amp.autocast("cuda", enabled=self.cfg['amp']):
       if self.cfg['i_embed'] in [3]:
         embedded, valid_samples_embed = self.models['embed_fn'](inputs_flat)
         valid_samples = valid_samples.reshape(-1)
@@ -1045,7 +1132,7 @@ class NerfRunner:
     input_ch = embedded.shape[-1]
 
     outputs_flat = []
-    with torch.cuda.amp.autocast(enabled=self.cfg['amp']):
+    with torch.amp.autocast("cuda", enabled=self.cfg['amp']):
       chunk = self.cfg['netchunk']
       for i in range(0,embedded.shape[0],chunk):
         alpha = self.models['model'].forward_sdf(embedded[i:i+chunk])   #(N,1)
@@ -1062,6 +1149,166 @@ class NerfRunner:
 
 
   @torch.no_grad()
+  def _solidify_interior_sdf(self, sigma_3d, valid_3d, tx, ty, tz):
+    """Fill unobserved solid object interior voxels to prevent hollow thin-shell Marching Cubes artifacts."""
+    Nx, Ny, Nz = sigma_3d.shape
+    if Nx < 3 or Ny < 3 or Nz < 3:
+      return sigma_3d
+    M = len(self.images) if self.images is not None else 0
+    if M == 0:
+      return sigma_3d
+
+    from scipy import ndimage as ndi
+    from scipy.spatial import ConvexHull, QhullError
+
+    octree_enclosed = ndi.binary_fill_holes(valid_3d) & (~valid_3d)
+    octree_enclosed[0, :, :] = False
+    octree_enclosed[-1, :, :] = False
+    octree_enclosed[:, 0, :] = False
+    octree_enclosed[:, -1, :] = False
+    octree_enclosed[:, :, 0] = False
+    octree_enclosed[:, :, -1] = False
+
+    in_hull_3d = np.zeros((Nx, Ny, Nz), dtype=bool)
+    pts_ref = getattr(self, 'build_octree_pts', None)
+    if pts_ref is not None and len(pts_ref) >= 4:
+      pts_fin = pts_ref[np.all(np.isfinite(pts_ref), axis=1)]
+      if len(pts_fin) >= 4:
+        pmin = pts_fin.min(axis=0)
+        pmax = pts_fin.max(axis=0)
+        ix = np.where((tx >= pmin[0]) & (tx <= pmax[0]))[0]
+        iy = np.where((ty >= pmin[1]) & (ty <= pmax[1]))[0]
+        iz = np.where((tz >= pmin[2]) & (tz <= pmax[2]))[0]
+        ix = ix[(ix > 0) & (ix < Nx - 1)]
+        iy = iy[(iy > 0) & (iy < Ny - 1)]
+        iz = iz[(iz > 0) & (iz < Nz - 1)]
+        if len(ix) > 0 and len(iy) > 0 and len(iz) > 0:
+          stride = max(1, len(pts_fin) // 2500)
+          pts_sub = pts_fin[::stride]
+          try:
+            hull = ConvexHull(pts_sub)
+            eqs = hull.equations.astype(np.float64)
+            gx, gy, gz = np.meshgrid(tx[ix], ty[iy], tz[iz], indexing='ij')
+            sub_pts = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1).astype(np.float64)
+            inside_flat = np.ones(len(sub_pts), dtype=bool)
+            # Evaluate half-space inequalities in chunks to keep memory modest
+            chunk_n = 20000
+            for s in range(0, len(sub_pts), chunk_n):
+              e = min(len(sub_pts), s + chunk_n)
+              vals = sub_pts[s:e] @ eqs[:, :3].T + eqs[:, 3]
+              inside_flat[s:e] = np.all(vals <= 1e-4, axis=1)
+            sub_mask = inside_flat.reshape(len(ix), len(iy), len(iz))
+            in_hull_3d[np.ix_(ix, iy, iz)] = sub_mask
+          except (QhullError, ValueError):
+            pass
+
+    cand_3d = octree_enclosed | in_hull_3d
+    if not np.any(cand_3d):
+      return sigma_3d
+
+    ci, cj, ck = np.where(cand_3d)
+    eval_pts = np.stack([tx[ci], ty[cj], tz[ck]], axis=1).astype(np.float64)
+    n_eval = len(eval_pts)
+
+    frame_ids_t = torch.arange(M, device=self.c2w_array.device).long()
+    tf_gl = self.c2w_array[frame_ids_t]
+    if self.models.get('pose_array') is not None:
+      tf_gl = self.models['pose_array'].get_matrices(frame_ids_t) @ tf_gl
+    tf_gl_np = tf_gl.detach().cpu().numpy().astype(np.float64)
+
+    near_norm = float(self.cfg['near']) * float(self.cfg['sc_factor'])
+    far_norm = float(self.cfg['far']) * float(self.cfg['sc_factor'])
+    trunc = float(self.get_truncation())
+    K = np.asarray(self.K, dtype=np.float64)
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    H, W = int(self.H), int(self.W)
+
+    empty_cnt = np.zeros(n_eval, dtype=np.int32)
+    near_surface = np.zeros(n_eval, dtype=bool)
+    behind_cnt = np.zeros(n_eval, dtype=np.int32)
+
+    for i in range(M):
+      cvcam_in_ob = tf_gl_np[i] @ glcam_in_cvcam
+      try:
+        ob_in_cvcam = np.linalg.inv(cvcam_in_ob)
+      except np.linalg.LinAlgError:
+        continue
+      p_cv = eval_pts @ ob_in_cvcam[:3, :3].T + ob_in_cvcam[:3, 3]
+      z_cv = p_cv[:, 2]
+      in_front = z_cv > near_norm
+      if not np.any(in_front):
+        continue
+      idx_f = np.where(in_front)[0]
+      zf = z_cv[idx_f]
+      ui = np.rint(fx * p_cv[idx_f, 0] / zf + cx).astype(np.int32)
+      vi = np.rint(fy * p_cv[idx_f, 1] / zf + cy).astype(np.int32)
+      in_img = (ui >= 0) & (ui < W) & (vi >= 0) & (vi < H)
+      if not np.any(in_img):
+        continue
+      idx_v = idx_f[in_img]
+      ui_v = ui[in_img]
+      vi_v = vi[in_img]
+      zv = zf[in_img]
+
+      m_i = self.masks[i, vi_v, ui_v, 0] > 0
+      if self.occ_masks is not None:
+        occ_i = self.occ_masks[i, vi_v, ui_v] > 0
+      else:
+        occ_i = np.zeros(len(idx_v), dtype=bool)
+      d_i = self.depths[i, vi_v, ui_v, 0]
+      d_ok = np.isfinite(d_i) & (d_i >= near_norm) & (d_i <= far_norm)
+
+      emp = (~occ_i) & ((~m_i) | (m_i & d_ok & (zv < d_i - trunc)))
+      near = m_i & d_ok & (zv >= d_i - trunc) & (zv <= d_i + 1.05 * trunc)
+      beh = m_i & d_ok & (zv > d_i + 1.05 * trunc)
+
+      if np.any(emp):
+        empty_cnt[idx_v[emp]] += 1
+      if np.any(near):
+        near_surface[idx_v[near]] = True
+      if np.any(beh):
+        behind_cnt[idx_v[beh]] += 1
+
+    min_behind = 2 if M >= 4 else 1
+    tol_behind = max(3, M // 4)
+    is_empty = (empty_cnt >= 2) | ((empty_cnt >= 1) & (behind_cnt < tol_behind))
+
+    is_empty_3d = np.zeros((Nx, Ny, Nz), dtype=bool)
+    near_3d = np.zeros((Nx, Ny, Nz), dtype=bool)
+    behind_3d = np.zeros((Nx, Ny, Nz), dtype=np.int32)
+    is_empty_3d[ci, cj, ck] = is_empty
+    near_3d[ci, cj, ck] = near_surface
+    behind_3d[ci, cj, ck] = behind_cnt
+
+    filled_any = False
+    fill_octree = octree_enclosed & (~is_empty_3d)
+    if np.any(fill_octree):
+      sigma_3d[fill_octree] = -1.0
+      filled_any = True
+
+    deep_interior = in_hull_3d & (~is_empty_3d) & (~near_3d) & (behind_3d >= min_behind)
+    if np.any(deep_interior):
+      sigma_3d[deep_interior] = np.minimum(sigma_3d[deep_interior], -0.5)
+      filled_any = True
+
+    # Smooth only unsupervised transition voxels (~near_3d) to prevent stair-stepping on unseen faces
+    # while keeping observed neural SDF surface voxels (near_3d) completely sharp.
+    if filled_any:
+      orig_near = sigma_3d[near_3d].copy()
+      smoothed = ndi.gaussian_filter(sigma_3d.astype(np.float32), sigma=0.75)
+      sigma_3d = smoothed.astype(np.float32, copy=False)
+      sigma_3d[near_3d] = orig_near
+
+    # Keep outer grid boundary strictly exterior (+1) so Marching Cubes closes cleanly
+    sigma_3d[0, :, :] = np.maximum(sigma_3d[0, :, :], 1.0)
+    sigma_3d[-1, :, :] = np.maximum(sigma_3d[-1, :, :], 1.0)
+    sigma_3d[:, 0, :] = np.maximum(sigma_3d[:, 0, :], 1.0)
+    sigma_3d[:, -1, :] = np.maximum(sigma_3d[:, -1, :], 1.0)
+    sigma_3d[:, :, 0] = np.maximum(sigma_3d[:, :, 0], 1.0)
+    sigma_3d[:, :, -1] = np.maximum(sigma_3d[:, :, -1], 1.0)
+    return sigma_3d
+
+  @torch.no_grad()
   def extract_mesh(self, level=None, voxel_size=0.003, isolevel=0.0, return_sigma=False):
     voxel_size *= self.cfg['sc_factor']  # in "network space"
 
@@ -1073,11 +1320,15 @@ class NerfRunner:
     ty = np.arange(y_min+0.5*voxel_size, y_max, voxel_size)
     tz = np.arange(z_min+0.5*voxel_size, z_max, voxel_size)
     Nx, Ny, Nz = len(tx), len(ty), len(tz)
+    if Nx < 2 or Ny < 2 or Nz < 2:
+      logging.warning(f"extract_mesh: grid too coarse ({Nx}, {Ny}, {Nz}); returning None")
+      return (None, None, None) if return_sigma else None
     query_pts = torch.tensor(np.stack(np.meshgrid(tx, ty, tz, indexing='ij'), -1).astype(np.float32).reshape(-1,3)).float().cuda()
 
     if self.octree_m is not None:
       vox_size = self.cfg['octree_raytracing_voxel_size']*self.cfg['sc_factor']
       level = int(np.floor(np.log2(2.0/vox_size)))
+      level = max(0, min(int(self.octree_m.max_level), level))
       center_ids = self.octree_m.get_center_ids(query_pts, level)
       valid = center_ids>=0
     else:
@@ -1085,6 +1336,9 @@ class NerfRunner:
 
     logging.info(f'query_pts:{query_pts.shape}, valid:{valid.sum()}')
     flat = query_pts[valid]
+    if flat.shape[0] == 0:
+      logging.warning("extract_mesh: no valid query points inside octree; returning None")
+      return (None, None, None) if return_sigma else None
 
     sigma = []
     chunk = self.cfg['netchunk']
@@ -1097,6 +1351,8 @@ class NerfRunner:
     sigma_ = torch.ones((Nx * Ny * Nz), device=query_pts.device, dtype=torch.float32)
     sigma_[valid] = sigma.reshape(-1)
     sigma = sigma_.reshape(Nx, Ny, Nz).data.cpu().numpy()
+    valid_3d = valid.reshape(Nx, Ny, Nz).data.cpu().numpy().astype(bool)
+    sigma = self._solidify_interior_sdf(sigma, valid_3d, tx, ty, tz)
 
     logging.info('Running Marching Cubes')
     from skimage import measure
@@ -1104,7 +1360,11 @@ class NerfRunner:
       vertices, triangles, normals, values = measure.marching_cubes(sigma, isolevel)
     except Exception as e:
       logging.info(f"ERROR Marching Cubes {e}")
-      return None
+      return (None, sigma, query_pts) if return_sigma else None
+
+    if len(vertices) == 0 or len(triangles) == 0:
+      logging.warning("extract_mesh: marching_cubes produced empty geometry")
+      return (None, sigma, query_pts) if return_sigma else None
 
     logging.info(f'done V:{vertices.shape}, F:{triangles.shape}')
 
@@ -1120,12 +1380,15 @@ class NerfRunner:
     return mesh
 
 
-  def mesh_texture_from_train_images(self, mesh, rgbs_raw, tex_res=1024):
+  def mesh_texture_from_train_images(self, mesh, rgbs_raw, tex_res=1024, cancel_event=None, cancel_exc_cls=None):
     '''
     @rgbs_raw: raw complete image that was trained on, no black holes
     @mesh: in normalized space
     '''
+    if mesh is None or len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+      return mesh
     assert len(self.images)==len(rgbs_raw)
+    _check_cancel_nerf(cancel_event, cancel_exc_cls)
 
     frame_ids = torch.arange(len(self.images)).long().cuda()
     tf = self.c2w_array[frame_ids]
@@ -1142,98 +1405,124 @@ class NerfRunner:
     H,W = tex_image.shape[:2]
     uvs_tex = (mesh.visual.uv*np.array([W-1,H-1]).reshape(1,2))    #(n_V,2)
 
+    def _align_rgb(rgb_arr):
+      arr = np.asarray(rgb_arr)
+      if arr.shape[:2] == (self.H, self.W):
+        return arr
+      ds = max(1, int(self.cfg.get('down_scale_ratio', 1)))
+      sliced = arr[::ds, ::ds]
+      if sliced.shape[:2] == (self.H, self.W):
+        return sliced
+      return cv2.resize(arr, (self.W, self.H), interpolation=cv2.INTER_AREA)
+
     renderer = ModelRendererOffscreen(cam_K=self.K, H=self.H, W=self.W, zfar=self.cfg['far']*self.cfg['sc_factor'])
+    try:
+      vertices_cuda = torch.from_numpy(mesh.vertices).float().cuda()
+      faces_cuda = torch.from_numpy(mesh.faces).long().cuda()
+      face_vertices = torch.zeros((len(faces_cuda),3,3))
+      for i in range(3):
+        face_vertices[:,i] = vertices_cuda[faces_cuda[:,i]]
 
-    vertices_cuda = torch.from_numpy(mesh.vertices).float().cuda()
-    faces_cuda = torch.from_numpy(mesh.faces).long().cuda()
-    face_vertices = torch.zeros((len(faces_cuda),3,3))
-    for i in range(3):
-      face_vertices[:,i] = vertices_cuda[faces_cuda[:,i]]
+      all_tri_list= {key: [] for key in range(mesh.triangles.shape[0])}
+      for i in range(len(rgbs_raw)):
+        _check_cancel_nerf(cancel_event, cancel_exc_cls)
+        cvcam_in_ob = tf[i]@np.linalg.inv(glcam_in_cvcam)
+        _, render_depth = renderer.render(mesh=mesh, ob_in_cvcam=np.linalg.inv(cvcam_in_ob))
+        xyz_map = depth2xyzmap(render_depth, self.K)
+        mask = self.masks[i].reshape(self.H,self.W).astype(bool)
+        if self.occ_masks is not None:
+          mask = mask & (self.occ_masks[i].reshape(self.H, self.W) == 0)
+        valid = (render_depth.reshape(self.H,self.W)>=0.05*self.cfg['sc_factor']) & (mask)
+        pts = xyz_map[valid].reshape(-1,3)
+        if len(pts) == 0:
+          continue
+        pts = transform_pts(pts, cvcam_in_ob)
+        locations, distance, index_tri = trimesh.proximity.closest_point(mesh, pts)
+        normals = mesh.face_normals[index_tri]
+        cam_origin = transform_pts(np.zeros(3), cvcam_in_ob)
+        for ind_tri, each_tri in enumerate(index_tri):
+            rays_d = locations[ind_tri]-cam_origin
+            ray_norm = np.linalg.norm(rays_d)
+            if ray_norm < 1e-12:
+              continue
+            rays_d /= ray_norm
+            dot_product = np.clip(np.dot(-rays_d, normals[ind_tri]), -1.0, 1.0)
+            angle_radians = np.arccos(dot_product)
+            angle_degrees = np.degrees(angle_radians)
+            all_tri_list[each_tri].extend([[i,angle_degrees]])
 
-    all_tri_list= {key: [] for key in range(mesh.triangles.shape[0])}
-    for i in range(len(rgbs_raw)):
-      cvcam_in_ob = tf[i]@np.linalg.inv(glcam_in_cvcam)
-      _, render_depth = renderer.render(mesh=mesh, ob_in_cvcam=np.linalg.inv(cvcam_in_ob))
-      xyz_map = depth2xyzmap(render_depth, self.K)
-      mask = self.masks[i].reshape(self.H,self.W).astype(bool)
-      valid = (render_depth.reshape(self.H,self.W)>=0.1*self.cfg['sc_factor']) & (mask)
-      pts = xyz_map[valid].reshape(-1,3)
-      pts = transform_pts(pts, cvcam_in_ob)
-      ray_colors = rgbs_raw[i][valid].reshape(-1,3)
-      locations, distance, index_tri = trimesh.proximity.closest_point(mesh, pts)
-      normals = mesh.face_normals[index_tri]
-      for ind_tri, each_tri in enumerate(index_tri):
-          rays_o = np.zeros(3)
-          pts = transform_pts(rays_o, cvcam_in_ob) #transform to world space
-          rays_d = locations[ind_tri]-pts
-          rays_d /= np.linalg.norm(rays_d)
-          dot_product = np.dot(-rays_d, normals[ind_tri])
-          angle_radians = np.arccos(dot_product)
-          angle_degrees = np.degrees(angle_radians)
-          all_tri_list[each_tri].extend([[i,angle_degrees]])
-
-    _CHOOSE_TOP_N = 4
-    all_triangles_dict={}
-    for k,v in all_tri_list.items():
-      if(v):
-        v.sort(key=lambda x: x[1])
-        tep = [i[0] for i in v[:_CHOOSE_TOP_N]]
-        all_triangles_dict[k]=set(list(tep))
+      _CHOOSE_TOP_N = 4
+      all_triangles_dict={}
+      for k,v in all_tri_list.items():
+        if(v):
+          v.sort(key=lambda x: x[1])
+          tep = [i[0] for i in v[:_CHOOSE_TOP_N]]
+          all_triangles_dict[k]=set(list(tep))
 
 
-    all_tri_visited= {key: 0 for key in range(mesh.triangles.shape[0])}
+      all_tri_visited= {key: 0 for key in range(mesh.triangles.shape[0])}
 
-    logging.info(f"Texture: Texture map computation")
-    for i in range(len(rgbs_raw)):
-      print(f'project train_images {i}/{len(rgbs_raw)}')
+      logging.info(f"Texture: Texture map computation")
+      for i in range(len(rgbs_raw)):
+        _check_cancel_nerf(cancel_event, cancel_exc_cls)
+        print(f'project train_images {i}/{len(rgbs_raw)}')
 
-      cvcam_in_ob = tf[i]@np.linalg.inv(glcam_in_cvcam)
-      _, render_depth = renderer.render(mesh=mesh, ob_in_cvcam=np.linalg.inv(cvcam_in_ob))
-      xyz_map = depth2xyzmap(render_depth, self.K)
-      mask = self.masks[i].reshape(self.H,self.W).astype(bool)
-      valid = (render_depth.reshape(self.H,self.W)>=0.1*self.cfg['sc_factor']) & (mask)
-      pts = xyz_map[valid].reshape(-1,3)
-      pts = transform_pts(pts, cvcam_in_ob)
-      ray_colors = rgbs_raw[i][valid].reshape(-1,3)
-      locations, distance, index_tri = trimesh.proximity.closest_point(mesh, pts)
-      normals = mesh.face_normals[index_tri]
-      rays_o = np.zeros((len(normals),3))
-      rays_o = transform_pts(rays_o,cvcam_in_ob)
-      rays_d = locations-rays_o
-      rays_d /= np.linalg.norm(rays_d,axis=-1).reshape(-1,1)
-      dots = (normals*(-rays_d)).sum(axis=-1)
-      ray_weights = np.ones((len(rays_o)))
-      bool_weights=torch.zeros(len(locations), dtype=torch.bool, device='cuda')
-      count = 0
-      for jj, trtind__ in enumerate(index_tri):
-        if(i in all_triangles_dict[trtind__] ):
-            bool_weights[jj]=1
-            all_tri_visited[trtind__]=1
-            count +=1
+        cvcam_in_ob = tf[i]@np.linalg.inv(glcam_in_cvcam)
+        _, render_depth = renderer.render(mesh=mesh, ob_in_cvcam=np.linalg.inv(cvcam_in_ob))
+        xyz_map = depth2xyzmap(render_depth, self.K)
+        mask = self.masks[i].reshape(self.H,self.W).astype(bool)
+        if self.occ_masks is not None:
+          mask = mask & (self.occ_masks[i].reshape(self.H, self.W) == 0)
+        valid = (render_depth.reshape(self.H,self.W)>=0.05*self.cfg['sc_factor']) & (mask)
+        pts = xyz_map[valid].reshape(-1,3)
+        if len(pts) == 0:
+          continue
+        pts = transform_pts(pts, cvcam_in_ob)
+        rgb_i = _align_rgb(rgbs_raw[i])
+        ray_colors = rgb_i[valid].reshape(-1,3)
+        locations, distance, index_tri = trimesh.proximity.closest_point(mesh, pts)
+        normals = mesh.face_normals[index_tri]
+        rays_o = np.zeros((len(normals),3))
+        rays_o = transform_pts(rays_o,cvcam_in_ob)
+        rays_d = locations-rays_o
+        ray_norms = np.maximum(np.linalg.norm(rays_d,axis=-1).reshape(-1,1), 1e-12)
+        rays_d /= ray_norms
+        dots = (normals*(-rays_d)).sum(axis=-1)
+        ray_weights = np.ones((len(rays_o)))
+        bool_weights=torch.zeros(len(locations), dtype=torch.bool, device='cuda')
+        count = 0
+        for jj, trtind__ in enumerate(index_tri):
+          if(i in all_triangles_dict.get(trtind__, ()) ):
+              bool_weights[jj]=1
+              all_tri_visited[trtind__]=1
+              count +=1
 
-      uvs = torch.zeros((len(locations),2), device='cuda', dtype=torch.float32)
-      common.rayColorToTextureImageCUDA(torch.from_numpy(mesh.faces).cuda().long(), torch.from_numpy(mesh.vertices).cuda().float(), torch.from_numpy(locations).cuda().float(), torch.from_numpy(index_tri).cuda().long(), torch.from_numpy(uvs_tex).cuda().float(), uvs)
-      uvs = torch.round(uvs).long()
-      uvs[:, 0] = uvs[:, 0].clamp(0, W - 1)
-      uvs[:, 1] = uvs[:, 1].clamp(0, H - 1)
-      uvs_flat = uvs[:,1]*W + uvs[:,0]
-      uvs_flat_unique, inverse_ids, cnts = torch.unique(uvs_flat, return_counts=True, return_inverse=True)
-      perm = torch.arange(inverse_ids.size(0), device='cuda')
-      inverse_ids, perm = inverse_ids.flip([0]), perm.flip([0])
-      unique_ids = inverse_ids.new_empty(uvs_flat_unique.size(0)).scatter_(0, inverse_ids, perm)
-      uvs_unique = torch.stack((uvs_flat_unique%W, uvs_flat_unique//W), dim=-1).reshape(-1,2)
-      cur_weights= bool_weights[unique_ids].cuda().float()
-      tex_image[uvs_unique[:,1],uvs_unique[:,0]] += torch.from_numpy(ray_colors).cuda().float()[unique_ids]*cur_weights.reshape(-1,1)
-      weight_tex_image[uvs_unique[:,1], uvs_unique[:,0]] += cur_weights
-
-    renderer.close()
+        uvs = torch.zeros((len(locations),2), device='cuda', dtype=torch.float32)
+        common.rayColorToTextureImageCUDA(torch.from_numpy(mesh.faces).cuda().long(), torch.from_numpy(mesh.vertices).cuda().float(), torch.from_numpy(locations).cuda().float(), torch.from_numpy(index_tri).cuda().long(), torch.from_numpy(uvs_tex).cuda().float(), uvs)
+        uvs = torch.round(uvs).long()
+        uvs[:, 0] = uvs[:, 0].clamp(0, W - 1)
+        uvs[:, 1] = uvs[:, 1].clamp(0, H - 1)
+        uvs_flat = uvs[:,1]*W + uvs[:,0]
+        uvs_flat_unique, inverse_ids, cnts = torch.unique(uvs_flat, return_counts=True, return_inverse=True)
+        perm = torch.arange(inverse_ids.size(0), device='cuda')
+        inverse_ids, perm = inverse_ids.flip([0]), perm.flip([0])
+        unique_ids = inverse_ids.new_empty(uvs_flat_unique.size(0)).scatter_(0, inverse_ids, perm)
+        uvs_unique = torch.stack((uvs_flat_unique%W, uvs_flat_unique//W), dim=-1).reshape(-1,2)
+        cur_weights= bool_weights[unique_ids].cuda().float()
+        tex_image[uvs_unique[:,1],uvs_unique[:,0]] += torch.from_numpy(ray_colors).cuda().float()[unique_ids]*cur_weights.reshape(-1,1)
+        weight_tex_image[uvs_unique[:,1], uvs_unique[:,0]] += cur_weights
+    finally:
+      renderer.close()
     valid_w = weight_tex_image > 0
     tex_image_out = torch.zeros_like(tex_image)
     tex_image_out[valid_w] = tex_image[valid_w] / weight_tex_image[valid_w][..., None]
     tex_image = tex_image_out.data.cpu().numpy()
     tex_image = np.clip(tex_image,0,255).astype(np.uint8)
     tex_image = tex_image[::-1].copy()
-    new_texture = texture_map_interpolation(tex_image)
+    if np.any(np.any(tex_image != 0, axis=2)):
+      new_texture = texture_map_interpolation(tex_image)
+    else:
+      new_texture = np.full_like(tex_image, 128)
 
     mesh.visual = trimesh.visual.texture.TextureVisuals(uv=mesh.visual.uv,image=Image.fromarray(new_texture))
     return mesh

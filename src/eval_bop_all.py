@@ -22,6 +22,7 @@ project_root = os.path.abspath(os.path.join(src_dir, ".."))
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
 
+from config import DEFAULT_EST_REFINE_ITER, DEFAULT_KF_SCALE, DEFAULT_TRACK_REFINE_ITER
 from run_offline_video import images_to_video
 from utils.bop_utils import BopScene
 
@@ -321,9 +322,9 @@ def main():
     parser.add_argument("--results_root", type=str, default="results")
     parser.add_argument("--prefix", type=str, default="ycbv_test_all_")
     parser.add_argument("--summary_dir", type=str, default=None)
-    parser.add_argument("--est_refine_iter", type=int, default=10)
-    parser.add_argument("--track_refine_iter", type=int, default=3)
-    parser.add_argument("--kf_scale", type=float, default=0.05)
+    parser.add_argument("--est_refine_iter", type=int, default=DEFAULT_EST_REFINE_ITER)
+    parser.add_argument("--track_refine_iter", type=int, default=DEFAULT_TRACK_REFINE_ITER)
+    parser.add_argument("--kf_scale", type=float, default=DEFAULT_KF_SCALE)
     parser.add_argument("--max_frames", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--fps", type=int, default=30)

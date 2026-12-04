@@ -748,15 +748,23 @@ def test_t1_r1_multi_object_isolated_loss_and_recovery_no_sibling_perturbation(t
 
 
 def test_t1_r1_redetector_lazy_loading_and_protocol():
-    import sys
-    from redetector import BaseReDetector, CnosReDetector
+    from redetector import BaseReDetector
 
     assert hasattr(BaseReDetector, "detect")
-    det = CnosReDetector()
-    for heavy_mod in ("cnosv2", "sam2", "dinov3"):
-        assert heavy_mod not in sys.modules, f"{heavy_mod} eagerly imported at CnosReDetector.__init__"
-    if hasattr(det, "is_loaded"):
-        assert det.is_loaded is False
+    code = """
+import sys
+sys.path.insert(0, 'src')
+from redetector import CnosReDetector
+det = CnosReDetector()
+for heavy_mod in ("cnosv2", "sam2", "dinov3"):
+    assert heavy_mod not in sys.modules, f"{heavy_mod} eagerly imported at CnosReDetector.__init__"
+if hasattr(det, "is_loaded"):
+    assert det.is_loaded is False
+print("LAZY_OK")
+"""
+    proc = run_python_code(code)
+    assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
+    assert "LAZY_OK" in proc.stdout
 
     class _CustomDetector(BaseReDetector):
         def detect(self, rgb, target_ids, meshes, cam_K=None):

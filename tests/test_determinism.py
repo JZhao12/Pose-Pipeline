@@ -149,12 +149,13 @@ def test_compute_mesh_diameter_deterministic_over_10k_synthetic():
     assert actual_state[2:] == expected_state[2:]
     assert actual_rand == expected_rand
 
-    # 显式传入不同 seed 在 n_sample < N 时应允许产生不同采样（各自确定性）
+    # 显式传入不同 seed 保持各自确定性，且 ConvexHull 精确算法始终返回一致精确直径
     d_seed0_a = Utils.compute_mesh_diameter(model_pts=pts, n_sample=200, seed=0)
     d_seed0_b = Utils.compute_mesh_diameter(model_pts=pts, n_sample=200, seed=0)
     d_seed1 = Utils.compute_mesh_diameter(model_pts=pts, n_sample=200, seed=1)
     assert d_seed0_a == d_seed0_b
-    assert d_seed0_a != d_seed1
+    assert np.isfinite(d_seed1) and d_seed1 > 0.0
+    assert d_seed0_a == pytest.approx(d1, rel=1e-6)
 
 
 def test_compute_mesh_diameter_deterministic_ball_d435():
@@ -274,6 +275,162 @@ print("SET_SEED_OK")
     p_fp = _run_py_subprocess(code_fp_seed, strip_env=("CUBLAS_WORKSPACE_CONFIG",))
     assert p_fp.returncode == 0, p_fp.stderr
     assert "SET_SEED_OK" in p_fp.stdout
+
+    # 4. configure_fast_inference / set_seed(deterministic=False) 开启 TF32 后，
+    #    configure_determinism / set_seed(deterministic=True) 必须将 TF32 复位为 False
+    code_tf32_reset = """
+import sys
+sys.path.insert(0, "src")
+sys.path.insert(0, "FoundationPose")
+import torch
+from utils.pose_utils import configure_determinism, configure_fast_inference
+import Utils
+
+configure_fast_inference(0)
+if hasattr(torch.backends.cuda, "matmul"):
+    assert torch.backends.cuda.matmul.allow_tf32 is True
+if hasattr(torch.backends.cudnn, "allow_tf32"):
+    assert torch.backends.cudnn.allow_tf32 is True
+
+configure_determinism(0)
+if hasattr(torch.backends.cuda, "matmul"):
+    assert torch.backends.cuda.matmul.allow_tf32 is False
+if hasattr(torch.backends.cudnn, "allow_tf32"):
+    assert torch.backends.cudnn.allow_tf32 is False
+assert torch.backends.cudnn.deterministic is True
+assert torch.backends.cudnn.benchmark is False
+
+Utils.set_seed(0, deterministic=False)
+if hasattr(torch.backends.cuda, "matmul"):
+    assert torch.backends.cuda.matmul.allow_tf32 is True
+if hasattr(torch.backends.cudnn, "allow_tf32"):
+    assert torch.backends.cudnn.allow_tf32 is True
+
+Utils.set_seed(0, deterministic=True)
+if hasattr(torch.backends.cuda, "matmul"):
+    assert torch.backends.cuda.matmul.allow_tf32 is False
+if hasattr(torch.backends.cudnn, "allow_tf32"):
+    assert torch.backends.cudnn.allow_tf32 is False
+assert torch.backends.cudnn.deterministic is True
+assert torch.backends.cudnn.benchmark is False
+print("TF32_RESET_OK")
+"""
+    p_tf32 = _run_py_subprocess(code_tf32_reset, strip_env=("CUBLAS_WORKSPACE_CONFIG",))
+    assert p_tf32.returncode == 0, p_tf32.stderr
+    assert "TF32_RESET_OK" in p_tf32.stdout
+
+
+def test_depth2xyzmap_batch_broadcast_and_nonfinite_mask():
+    import torch
+
+    Utils = _import_fp_utils()
+    H, W = 4, 5
+    depths = torch.full((3, H, W), 1.5, dtype=torch.float32)
+    depths[0, 0, 0] = 0.0
+    depths[0, 1, 2] = float("nan")
+    depths[1, 2, 3] = float("inf")
+    depths[2, 3, 4] = float("-inf")
+    depths[2, 0, 1] = 2.5
+
+    K_single = torch.tensor(
+        [[[500.0, 0.0, 2.0], [0.0, 400.0, 1.0], [0.0, 0.0, 1.0]]],
+        dtype=torch.float32,
+    )
+    K_batch = K_single.expand(3, 3, 3).contiguous()
+
+    xyz_inf = Utils.depth2xyzmap_batch(depths, K_single, zfar=np.inf)
+    xyz_ref = Utils.depth2xyzmap_batch(depths, K_batch, zfar=np.inf)
+    assert xyz_inf.shape == (3, H, W, 3)
+    assert torch.isfinite(xyz_inf).all()
+    assert torch.equal(xyz_inf, xyz_ref)
+    assert torch.equal(xyz_inf[0, 0, 0], torch.zeros(3))
+    assert torch.equal(xyz_inf[0, 1, 2], torch.zeros(3))
+    assert torch.equal(xyz_inf[1, 2, 3], torch.zeros(3))
+    assert torch.equal(xyz_inf[2, 3, 4], torch.zeros(3))
+    # 有效像素 (v=2, u=4), z=1.5 -> x=(4-2)*1.5/500=0.006, y=(2-1)*1.5/400=0.00375
+    assert torch.allclose(xyz_inf[0, 2, 4], torch.tensor([0.006, 0.00375, 1.5]), atol=1e-6)
+    assert torch.allclose(xyz_inf[2, 0, 1, 2], torch.tensor(2.5))
+
+    xyz_far = Utils.depth2xyzmap_batch(depths, K_single, zfar=2.0)
+    assert torch.isfinite(xyz_far).all()
+    assert torch.equal(xyz_far[2, 0, 1], torch.zeros(3))
+    assert torch.equal(xyz_far[0, 1, 2], torch.zeros(3))
+
+
+def test_refine_forward_model_cuda_graph_key_and_thread_safety():
+    code = """
+import sys, threading
+sys.path.insert(0, "FoundationPose")
+import torch
+from learning.training.predict_pose_refine import PoseRefinePredictor
+
+class _TinyModel(torch.nn.Module):
+    def forward(self, A, B):
+        return {"trans": (A * 2.0 + B).mean(dim=(2, 3))[:, :3], "rot": (A - B).mean(dim=(2, 3))[:, :3]}
+
+pred = PoseRefinePredictor.__new__(PoseRefinePredictor)
+pred.amp = False
+pred.model = _TinyModel().eval()
+pred._b1_graph_cache = {}
+pred._b1_graph_lock = threading.Lock()
+
+if not torch.cuda.is_available():
+    A = torch.ones((1, 6, 8, 8))
+    B = torch.full((1, 6, 8, 8), 3.0)
+    out = pred._forward_model(A, B)
+    assert torch.allclose(out["trans"], torch.full((1, 3), 5.0))
+    print("REFINE_GRAPH_CPU_OK")
+    sys.exit(0)
+
+pred.model.cuda()
+A = torch.ones((1, 6, 8, 8), device="cuda")
+B = torch.full((1, 6, 8, 8), 3.0, device="cuda")
+
+torch.backends.cuda.matmul.allow_tf32 = False
+out1 = pred._forward_model(A, B)
+assert torch.allclose(out1["trans"], torch.full((1, 3), 5.0, device="cuda"))
+assert len(pred._b1_graph_cache) == 1
+
+torch.backends.cuda.matmul.allow_tf32 = True
+out2 = pred._forward_model(A, B)
+assert torch.allclose(out2["trans"], torch.full((1, 3), 5.0, device="cuda"))
+assert len(pred._b1_graph_cache) == 2
+
+pred.model.train()
+out3 = pred._forward_model(A, B)
+assert torch.allclose(out3["trans"], torch.full((1, 3), 5.0, device="cuda"))
+assert len(pred._b1_graph_cache) == 3
+
+pred.model.eval()
+errors = []
+def _worker(tid):
+    try:
+        s = torch.cuda.Stream()
+        with torch.cuda.stream(s):
+            for step in range(20):
+                a_val = float(tid * 100 + step)
+                b_val = float(tid + 1)
+                a_t = torch.full((1, 6, 8, 8), a_val, device="cuda")
+                b_t = torch.full((1, 6, 8, 8), b_val, device="cuda")
+                o = pred._forward_model(a_t, b_t)
+                exp = torch.full((1, 3), 2.0 * a_val + b_val, device="cuda")
+                if not torch.allclose(o["trans"], exp, atol=1e-4):
+                    errors.append((tid, step, o["trans"].tolist(), exp.tolist()))
+        s.synchronize()
+    except Exception as exc:
+        errors.append(exc)
+
+threads = [threading.Thread(target=_worker, args=(i,)) for i in range(4)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+assert not errors, f"Concurrent CUDA Graph replay errors: {errors[:3]}"
+print("REFINE_GRAPH_GPU_OK")
+"""
+    p = _run_py_subprocess(code)
+    assert p.returncode == 0, p.stderr
+    assert ("REFINE_GRAPH_GPU_OK" in p.stdout) or ("REFINE_GRAPH_CPU_OK" in p.stdout)
 
 
 def test_runner_entrypoints_backward_compat_and_env_setup():

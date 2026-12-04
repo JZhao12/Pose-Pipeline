@@ -1,13 +1,15 @@
 _target_: src.model.sam2.CustomSam2AutomaticMaskGenerator
 
-points_per_batch: 64
-stability_score_thresh: 0.97
+points_per_side: 24
+points_per_batch: 128
+stability_score_thresh: 0.82
 box_nms_thresh: 0.7
-min_mask_region_area: 0
+min_mask_region_area: 200
 
 output_mode: binary_mask
 
 segmentor_width_size: ${model.segmentor_width_size}
+use_amp: true
 
 sam:
   _target_: src.model.sam2.load_sam2

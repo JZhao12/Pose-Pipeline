@@ -206,10 +206,16 @@ class CNOS(pl.LightningModule):
         frame_id = batch["frame_id"][0]
 
         # save detections to file
+        save_path = osp.join(
+            self.log_dir,
+            f"detection_ism/{self.dataset_name}_{int(scene_id):06d}_{int(frame_id):06d}",
+        )
+        os.makedirs(osp.dirname(save_path), exist_ok=True)
         results = detections.save_to_file(
             scene_id=int(scene_id),
             frame_id=int(frame_id),
             runtime=runtime,
+            file_path=save_path,
             dataset_name=self.dataset_name,
             return_results=True,
             save_mask=self.save_mask,

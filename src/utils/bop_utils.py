@@ -269,15 +269,21 @@ def pose_errors(T_est, T_gt, sym_tfs=None):
     T_est = to_numpy_mat(T_est)
     T_gt = to_numpy_mat(T_gt)
     if sym_tfs is None:
-        sym_tfs = np.eye(4)[None]
+        t_err = float(np.linalg.norm(T_est[:3, 3] - T_gt[:3, 3]))
+        trace = float(np.sum(T_est[:3, :3] * T_gt[:3, :3]))
+        r_err = float(np.arccos(np.clip((trace - 1.0) * 0.5, -1.0, 1.0)))
+        return t_err, r_err
     sym_tfs = np.asarray(sym_tfs, dtype=np.float64).reshape(-1, 4, 4)
-    t_errs, r_errs = [], []
-    for S in sym_tfs:
-        T = T_gt @ S
-        t_errs.append(np.linalg.norm(T_est[:3, 3] - T[:3, 3]))
-        dR = T_est[:3, :3] @ T[:3, :3].T
-        r_errs.append(float(np.arccos(np.clip((np.trace(dR) - 1.0) / 2.0, -1.0, 1.0))))
-    return float(min(t_errs)), float(min(r_errs))
+    if sym_tfs.shape[0] == 0:
+        raise ValueError("sym_tfs 不能为空")
+    R_gt = T_gt[:3, :3]
+    t_gt = T_gt[:3, 3]
+    R_sym = np.matmul(R_gt, sym_tfs[:, :3, :3])
+    t_sym = np.einsum("ij,nj->ni", R_gt, sym_tfs[:, :3, 3]) + t_gt
+    t_errs = np.linalg.norm(T_est[:3, 3] - t_sym, axis=1)
+    traces = np.einsum("ij,nij->n", T_est[:3, :3], R_sym)
+    r_err = float(np.arccos(np.clip((float(np.max(traces)) - 1.0) * 0.5, -1.0, 1.0)))
+    return float(np.min(t_errs)), r_err
 
 
 def _transform(T, pts):
@@ -291,8 +297,20 @@ def add_error(T_est, T_gt, pts):
     return float(np.mean(np.linalg.norm(_transform(T_est, pts) - _transform(T_gt, pts), axis=1)))
 
 
-def adds_error(T_est, T_gt, pts):
-    """ADD-S：估计位姿下每个点到真值点云最近点的平均距离（米），用于对称物体。"""
+def adds_error(T_est, T_gt, pts, pts_tree=None):
+    """ADD-S：估计位姿下每个点到真值点云最近点的平均距离（米），用于对称物体。
+    若提供预构建的 pts_tree=cKDTree(pts)，则通过相对刚体变换 T_gt^-1 @ T_est 查询，免去每帧重建 KDTree。
+    """
+    if pts_tree is not None:
+        T_est_m = to_numpy_mat(T_est)
+        T_gt_m = to_numpy_mat(T_gt)
+        R_gt_T = T_gt_m[:3, :3].T
+        R_rel = R_gt_T @ T_est_m[:3, :3]
+        t_rel = R_gt_T @ (T_est_m[:3, 3] - T_gt_m[:3, 3])
+        pts_arr = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+        pts_rel = pts_arr @ R_rel.T + t_rel
+        d, _ = pts_tree.query(pts_rel, k=1)
+        return float(np.mean(d))
     d, _ = cKDTree(_transform(T_gt, pts)).query(_transform(T_est, pts), k=1)
     return float(np.mean(d))
 

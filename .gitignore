@@ -57,9 +57,10 @@ Thumbs.db
 
 # ---------- 上游 vendored 项目 ----------
 # FoundationPose/ 与 Cutie/ 的源码直接入库（含本地修改与各自的 LICENSE；权重/构建产物由上面的规则排除）。
-# SAM2 与 DINOv3 相对上游没有源码改动，不入库，请按 README 里的 commit 克隆到对应位置：
+# SAM2、DINOv3 与 SAM 3D Objects 相对上游无源码改动，不入库，请按 README 中的 commit 克隆到对应位置：
 /cnosv2/sam2_repo/
 /cnosv2/dinov3_repo/
+/third_party/sam-3d-objects/
 # 禁止在 cnosv2/sam2 下放旧副本遮蔽 editable 安装的 cnosv2/sam2_repo/sam2
 /cnosv2/sam2/
 # cnosv2 自带的上游 .git（本仓库以普通目录方式包含 cnosv2 的源码）

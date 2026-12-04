@@ -11,8 +11,11 @@ import torch,pdb,os,sys
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-code_dir = os.path.dirname(os.path.realpath(__file__))
-sys.path.append(f'{code_dir}/../')
+_code_dir = os.path.dirname(os.path.realpath(__file__))
+_fp_dir = os.path.abspath(os.path.join(_code_dir, '..'))
+for _p in (_fp_dir, _code_dir):
+  if _p not in sys.path:
+    sys.path.append(_p)
 from Utils import *
 from pytorch3d.transforms import so3_log_map,so3_exp_map,se3_exp_map
 
@@ -201,7 +204,10 @@ def get_embedder(multires, cfg, i=0, octree_m=None):
         embed = Embedder(**embed_kwargs)
         out_dim = embed.out_dim
     elif i==1:
-        from mycuda.torch_ngp_grid_encoder.grid import GridEncoder
+        try:
+            from bundlesdf.mycuda.torch_ngp_grid_encoder.grid import GridEncoder
+        except ImportError:
+            from mycuda.torch_ngp_grid_encoder.grid import GridEncoder
         embed = GridEncoder(input_dim=3, n_levels=cfg['num_levels'], log2_hashmap_size=cfg['log2_hashmap_size'], desired_resolution=cfg['finest_res'], base_resolution=cfg['base_res'], level_dim=cfg['feature_grid_dim'])
         print(embed)
         out_dim = embed.out_dim
@@ -216,6 +222,8 @@ def mesh_to_real_world(mesh,pose_offset,translation,sc_factor):
     '''
     @pose_offset: optimized delta pose of the first frame. Usually it's identity
     '''
+    if mesh is None or len(mesh.vertices) == 0:
+        return mesh
     mesh.vertices = mesh.vertices/sc_factor - np.array(translation).reshape(1,3)
     mesh.apply_transform(pose_offset)
     return mesh
@@ -257,16 +265,46 @@ def preprocess_data(rgbs,depths,masks,normal_maps,poses,sc_factor,translation):
     @normal_maps: (N,H,W,3)
     @poses: (N,4,4)
     '''
+    rgbs = np.array(rgbs, copy=True)
+    depths = np.array(depths, dtype=np.float32, copy=True)
+    poses = np.array(poses, dtype=np.float32, copy=True)
+    if depths.ndim == 4 and depths.shape[-1] == 1:
+        depths = depths[..., 0]
+    if rgbs.ndim != 4 or depths.ndim != 3:
+        raise ValueError(f"preprocess_data: invalid shapes rgbs={rgbs.shape}, depths={depths.shape}")
+    if len(rgbs) != len(depths) or len(rgbs) != len(poses) or rgbs.shape[1:3] != depths.shape[1:3]:
+        raise ValueError(
+            f"preprocess_data: mismatched shapes rgbs={rgbs.shape}, depths={depths.shape}, poses={poses.shape}"
+        )
+
+    if normal_maps is not None:
+        normal_maps = np.array(normal_maps, dtype=np.float32, copy=True)
+
     depths[depths<0.001] = BAD_DEPTH
     if masks is not None:
-        rgbs[masks==0] = BAD_COLOR
-        depths[masks==0] = BAD_DEPTH
+        masks = np.array(masks, copy=True)
+        if masks.ndim == 4:
+            if masks.shape[-1] == 1:
+                masks = masks[..., 0]
+            else:
+                masks = masks.any(axis=-1)
+        if masks.shape != depths.shape:
+            raise ValueError(f"preprocess_data: mismatched masks shape {masks.shape} vs depths {depths.shape}")
+        masks_bool = masks > 0
+        rgbs[~masks_bool] = BAD_COLOR
+        depths[~masks_bool] = BAD_DEPTH
         if normal_maps is not None:
             normal_maps[...,[1,2]] *= -1     # To OpenGL
-            normal_maps[masks==0] = 0
-        masks = masks[...,None]
+            normal_maps[~masks_bool] = 0
+        masks = masks_bool.astype(np.uint8)[...,None]
 
-    rgbs = (rgbs / 255.0).astype(np.float32)
+    if np.issubdtype(rgbs.dtype, np.floating):
+        if rgbs.size > 0 and float(np.nanmax(rgbs)) <= 1.0 + 1e-6:
+            rgbs = np.clip(rgbs, 0.0, 1.0).astype(np.float32)
+        else:
+            rgbs = (np.clip(rgbs, 0.0, 255.0) / 255.0).astype(np.float32)
+    else:
+        rgbs = (rgbs / 255.0).astype(np.float32)
     depths *= sc_factor
     depths = depths[...,None]
     poses[:, :3, 3] += translation

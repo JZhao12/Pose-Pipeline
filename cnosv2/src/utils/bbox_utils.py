@@ -96,54 +96,104 @@ class CropResizePad:
         self.target_max = max(self.target_h, self.target_w)
         self.pad_value = pad_value
 
-    def __call__(self, images, boxes):
-        if len(boxes) == 0:
-            c = images.shape[1] if images.ndim == 4 else 3
+    def __call__(self, images, boxes, masks=None):
+        num_boxes = len(boxes)
+        is_single_image = images.ndim == 3
+        c = images.shape[0] if is_single_image else (images.shape[1] if images.ndim == 4 else 3)
+        if num_boxes == 0:
             return torch.zeros(
                 (0, c, self.target_h, self.target_w),
                 dtype=images.dtype,
                 device=images.device,
             )
-        box_sizes = (boxes[:, 2:] - boxes[:, :2]).clamp(min=1)
-        scale_factor = self.target_max / torch.max(box_sizes, dim=-1)[0].float()
-        processed_images = []
-        for image, box, scale in zip(images, boxes, scale_factor):
-            img_h, img_w = image.shape[1], image.shape[2]
-            x1 = max(0, min(int(box[0].item()), img_w))
-            y1 = max(0, min(int(box[1].item()), img_h))
-            x2 = max(x1, min(int(box[2].item()), img_w))
-            y2 = max(y1, min(int(box[3].item()), img_h))
+        boxes_cpu = boxes.detach().to(device="cpu")
+        box_sizes = (boxes_cpu[:, 2:] - boxes_cpu[:, :2]).clamp(min=1)
+        scale_factors = (self.target_max / torch.max(box_sizes, dim=-1)[0].float()).tolist()
+        boxes_list = boxes_cpu.tolist()
+
+        if masks is not None and masks.device != images.device:
+            masks = masks.to(device=images.device)
+
+        img_h, img_w = (
+            (images.shape[1], images.shape[2])
+            if is_single_image
+            else (images.shape[2], images.shape[3])
+        )
+        out = torch.full(
+            (num_boxes, c, self.target_h, self.target_w),
+            self.pad_value,
+            dtype=images.dtype,
+            device=images.device,
+        )
+        for idx, (box, scale) in enumerate(zip(boxes_list, scale_factors)):
+            x1 = max(0, min(int(box[0]), img_w))
+            y1 = max(0, min(int(box[1]), img_h))
+            x2 = max(x1, min(int(box[2]), img_w))
+            y2 = max(y1, min(int(box[3]), img_h))
             if x2 <= x1 or y2 <= y1:
-                processed_images.append(
-                    torch.full(
-                        (image.shape[0], self.target_h, self.target_w),
-                        self.pad_value,
-                        dtype=image.dtype,
-                        device=image.device,
-                    )
-                )
                 continue
-            # crop and scale
-            image = image[:, y1:y2, x1:x2]
-            image = F.interpolate(image.unsqueeze(0), scale_factor=scale.item())[0]
+            # crop ROI (and apply per-proposal mask only inside ROI to avoid N x full-image VRAM blowup)
+            crop = images[:, y1:y2, x1:x2] if is_single_image else images[idx, :, y1:y2, x1:x2]
+            if masks is not None:
+                mask_roi = (
+                    masks[idx, :, y1:y2, x1:x2]
+                    if masks.ndim == 4
+                    else masks[idx, y1:y2, x1:x2].unsqueeze(0)
+                )
+                crop = crop * mask_roi
+            # 使用双线性抗锯齿缩放替代 PyTorch 默认 nearest，避免锯齿混叠损伤 DINOv3 特征
+            new_h = max(1, min(self.target_h, int(round(crop.shape[1] * scale))))
+            new_w = max(1, min(self.target_w, int(round(crop.shape[2] * scale))))
+            if new_h != crop.shape[1] or new_w != crop.shape[2]:
+                try:
+                    crop = F.interpolate(
+                        crop.unsqueeze(0),
+                        size=(new_h, new_w),
+                        mode="bilinear",
+                        align_corners=False,
+                        antialias=True,
+                    )[0]
+                except TypeError:
+                    crop = F.interpolate(
+                        crop.unsqueeze(0),
+                        size=(new_h, new_w),
+                        mode="bilinear",
+                        align_corners=False,
+                    )[0]
             # pad and resize
-            original_h, original_w = image.shape[1:]
+            original_h, original_w = crop.shape[1], crop.shape[2]
             original_ratio = original_w / max(original_h, 1)
 
             # check if the original and final aspect ratios are the same within a margin
             if self.target_ratio != original_ratio:
+                if original_h <= self.target_h and original_w <= self.target_w:
+                    padding_top = (self.target_h - original_h) // 2
+                    padding_left = (self.target_w - original_w) // 2
+                    out[
+                        idx,
+                        :,
+                        padding_top : padding_top + original_h,
+                        padding_left : padding_left + original_w,
+                    ] = crop
+                    continue
                 padding_top = max((self.target_h - original_h) // 2, 0)
                 padding_bottom = max(self.target_h - original_h - padding_top, 0)
                 padding_left = max((self.target_w - original_w) // 2, 0)
                 padding_right = max(self.target_w - original_w - padding_left, 0)
-                image = F.pad(
-                    image, (padding_left, padding_right, padding_top, padding_bottom), value=self.pad_value
+                crop = F.pad(
+                    crop,
+                    (padding_left, padding_right, padding_top, padding_bottom),
+                    value=self.pad_value,
                 )
-            image = F.interpolate(
-                image.unsqueeze(0), size=(self.target_h, self.target_w)
-            )[0]
-            processed_images.append(image)
-        return torch.stack(processed_images)
+            if crop.shape[1] != self.target_h or crop.shape[2] != self.target_w:
+                crop = F.interpolate(
+                    crop.unsqueeze(0),
+                    size=(self.target_h, self.target_w),
+                    mode="bilinear",
+                    align_corners=False,
+                )[0]
+            out[idx] = crop
+        return out
 
 
 def xyxy_to_xywh(bbox):

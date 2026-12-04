@@ -2,11 +2,12 @@
 
 <h1>Pose-Pipeline</h1>
 
-<p><b>Zero-Shot CAD-Based 6-DoF Object Pose Estimation and Tracking from RGB-D Video</b></p>
+<p><b>Zero-Shot Model-Based &amp; Model-Free 6-DoF Object Pose Estimation, 3D Reconstruction, and Real-Time Tracking from RGB-D Video</b></p>
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white" alt="Python 3.10">
   <img src="https://img.shields.io/badge/PyTorch-2.8.0%20%2B%20CUDA%2012.8-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch 2.8.0 CUDA 12.8">
+  <img src="https://img.shields.io/badge/YCB--V%20Zero--GT-99.12%25%20ADD--S%400.1d-10B981" alt="YCB-V 99.12%">
   <img src="https://img.shields.io/badge/Code%20License-MIT-10B981" alt="MIT License">
   <img src="https://img.shields.io/badge/FoundationPose-Non--Commercial-F59E0B" alt="FoundationPose Non-Commercial License">
 </p>
@@ -14,42 +15,63 @@
 <p><b>Author:</b> <a href="https://scholar.google.com/citations?user=b6qSMLwAAAAJ&hl=en">Jianyu Zhao</a></p>
 
 <p>
-  <a href="#architecture">Architecture</a> &bull;
-  <a href="#visualisation-results">Results</a> &bull;
-  <a href="#quick-start">Quick Start</a> &bull;
-  <a href="#7-online-real-time-gui">Online GUI</a> &bull;
-  <a href="#installation">Installation</a> &bull;
-  <a href="#how-it-works">How It Works</a> &bull;
+  <b>Docs:</b>
+  English README (this page) &bull;
+  <a href="docs/GUIDE_ZH.md"><b>详尽中文技术文档与调试手册 (GUIDE_ZH.md)</b></a> &bull;
+  <a href="docs/PROJECT_MEMORY.md"><b>Engineering Memory &amp; Invariants (PROJECT_MEMORY.md)</b></a>
+</p>
+
+<p>
+  <a href="#algorithms--architecture">Algorithms</a> &bull;
+  <a href="#benchmarks--visualisation-results">Benchmarks</a> &bull;
+  <a href="#operating-modes--quick-start">Modes &amp; Usage</a> &bull;
+  <a href="#installation--model-weights">Installation</a> &bull;
+  <a href="#debugging-tuning--environment-variables">Debugging</a> &bull;
   <a href="#tests">Tests</a> &bull;
-  <a href="#known-limitations">Limitations</a>
+  <a href="#current-known-issues--limitations">Known Issues</a>
 </p>
 
 </div>
 
 ---
 
-Given a metric CAD model of a rigid object and an RGB-D sequence (or live Intel RealSense stream), **Pose-Pipeline** localizes the object, registers its initial 6-DoF pose, and tracks it frame by frame through hand occlusion and rapid 3D motion—without any object-specific training. It supports both **offline single-/multi-object & BOP evaluation scripts** and an **interactive PySide6 online real-time GUI**.
+**Pose-Pipeline** is a zero-shot, end-to-end 6-DoF rigid object pose estimation, on-the-fly 3D object reconstruction, and real-time tracking system for RGB-D video and live Intel RealSense streams—requiring **no object-specific training**.
 
-## Architecture
+It supports two unified paradigms across both **offline batch/BOP pipelines** and an **interactive PySide6 online real-time desktop GUI** with **ZeroMQ robot streaming**:
+- **Model-Based Mode (`--mode model-based`)**: Given metric CAD meshes (`.obj`/`.ply`), performs zero-shot CNOSv2 localization (SAM 2.1 + DINOv3 + GPU `nvdiffrast` 162-view templates), 6-DoF registration, and single-/multi-object tracking through heavy occlusion, reflective IR depth dropouts, and out-of-view re-entry.
+- **Model-Free Mode (`--mode model-free`)**: Given **no prior CAD model**, segments any unseen object interactively via SAM 2.1 prompts (`bbox` / foreground-background `points` / `mask`), captures multi-view (or single-view) RGB-D onboarding frames with live 360° coverage HUD and embedded 3D preview, reconstructs a metric textured 3D mesh (`sam3d_hybrid` 2.0 / `sam3d` / `2dgs` / `tsdf_nvdiffrast` / `bundlesdf`), optionally saves it into `assets/objects/` (or one-click **`Save & Add Multi`**), and immediately tracks its 6-DoF pose in real time.
+
+> Verified on Linux (Ubuntu), Python 3.10.22, PyTorch 2.8.0 + CUDA 12.8, GCC 12.4, NVIDIA RTX 3090 (`sm_86`, 24 GB) and RTX 5070 (`sm_120`), with live Intel RealSense D435 hardware. Isolated optional `sam3d` worker runs in Python 3.11.
+
+---
+
+## Algorithms & Architecture
 
 <p align="center">
   <img src="docs/images/pipeline_overview.png" alt="Pose-Pipeline Method Overview" width="100%">
 </p>
 
-- **Optional Offline Pre-processing (`cnosv2/`)**: Decoupled from offline `src/` scripts by default. Renders CAD templates with `pyrender`, generates proposals with SAM 2.1, matches with DINOv3 ViT-L/16 features (Top-5 cosine similarity), and writes `masks/000000.png`. Any external 0/255 frame-0 mask can be used instead.
-- **Frame 0 Initialization (`src/`)**: `FoundationPose.register()` estimates the initial 6-DoF pose from frame 0 RGB-D and the mask, `Cutie.initialize()` registers the foreground target(s), and `KalmanFilter6D` initializes its 12-D tangent-space state in the centered mesh frame.
-- **Frames 1..N Tracking & Recovery (`src/`)**: Each frame runs `KF.predict()` &rarr; `Cutie.track_mask()` &rarr; 2D box-center `KF.update_from_xy()` &rarr; `FoundationPose.track_one()` &rarr; full 6-D `KF.update()`, with velocity-zeroing, covariance-clamped recovery, and optional lazy CNOS re-detection (`src/redetector.py`) when targets are lost or re-enter the view.
-- **Online Real-Time GUI (`src/run_online.py`, `src/online/`)**: Interactive PySide6 desktop application supporting live Intel RealSense RGB-D streams and camera-free offline replay debugging. Reuses `ObjectTrack` and `Cutie` with a global singleton model pool (SAM 2.1 + DINOv3 + FoundationPose + Cutie loaded once), decoupled camera/GPU threads, in-memory CNOS segmentation, fingerprinted template/feature caching (`cache/templates/`), live parameter tuning, and real-time 6-DoF pose telemetry.
+### Full Algorithm Inventory
 
-> Tested on Linux (Ubuntu), Python 3.10, PyTorch 2.8.0 + CUDA 12.8, GCC 12.4, NVIDIA RTX 5070 (`sm_120`) and RTX 3090 (`sm_86`).
+| Subsystem | Module(s) | Algorithms & Key Techniques |
+|---|---|---|
+| **Zero-Shot 2D Detection (Model-Based)** | `cnosv2/src/model/sam2.py`, `dinov3.py`, `src/online/cnos_service.py`, `src/redetector.py` | **CNOSv2** upgraded to **SAM 2.1** (`large` / `base_plus` / `small`) + **DINOv3 ViT-L/16** (`x_norm_clstoken` + Top-K patch reranking, `weight=0.35`, Top-3 template aggregation). Accelerations: static `image_encoder` `torch.compile`, bit-identical early-IoU `MaskDecoder` pruning before `output_upscaling`, depth-valid & active-object exclude prompt pruning, GPU `nvdiffrast` batched **162-view (level-1)** template rendering with fingerprinted disk cache (`cache/templates/`). |
+| **Interactive Prompt Segmentation (Model-Free)** | `src/model_free/segmentor.py` | **SAM 2.1 `SAM2ImagePredictor`** supporting 2D bounding box (`bbox`), foreground/background point clicks (`points`), and external binary masks, sharing the global SAM 2.1 backbone with `CNOSService` via `src/vram_manager.py`. |
+| **2D Video Object Tracking (VOT)** | `src/VOT.py`, `Cutie/` | **Cutie** (`cutie-base-mega`, AMP + `torch.compile`, `max_internal_size=480`, `cutie_seg_threshold=0.10`), isolated single-object reset (`reinitialize_object` / `reinitialize_objects`) preserving sibling tracks, and **3D→2D anti-bleed mask correction feedback** (`ObjectTrack.build_3d_corrected_mask`) that subtracts foreground occluders and re-anchors drifted 2D masks from confident 3D poses. |
+| **6-DoF Pose Registration & Refinement** | `FoundationPose/estimater.py`, `predict_pose_refine.py`, `predict_score.py`, `src/multi_tracker.py` | **FoundationPose** (`PoseRefinePredictor` + `ScorePredictor`) with **Coarse-to-Fine registration** (`252` icosphere hypotheses → `4` coarse iters → Top-`48` fine iters), automatic raster LOD decimation (`>30k → 20k` faces), **`B=1..16` CUDA Graphs** (shared graph memory pool across Refiner & Scorer), **cross-object batched `predict_multi`**, and **GPU in-place `0.05 ms` occlusion-aware depth masking** (`_compute_occluder_mask_roi` + `occ_roi` in `predict_multi`). |
+| **6-DoF Filtering & Symmetry** | `src/utils/kalman_filter_6d.py`, `src/utils/pose_utils.py` | **12-D Left-Perturbation `SO(3)` Error-State Kalman Filter** `[t, log(R), v_t, w]` with real wall-clock `dt_s` (clamped `[1/120, 0.25] s`), velocity decay (`vel_alpha_t=0.85`, `vel_alpha_rot=0.0`), Joseph-form covariance update with Cholesky jitter fallback, and **anisotropic continuous-symmetry subspace projection** (`continuous_axes`) suppressing spin-axis jitter without lagging orthogonal tilts. |
+| **Gating, Recovery & Anti-Flip Guards** | `src/multi_tracker.py`, `src/config.py` | **Hysteresis 2D-3D Consistency Gating** (half-res GPU `nvdiffrast` silhouette IoU / coverage / rendered depth error + 3D physical depth support anchoring), **3-Tier Progressive Recovery** (Tier-1 13-hypothesis local recovery `~15–30 ms` → Tier-2 global `reregister()` → Tier-3 lazy `CnosReDetector`), **Pseudo-Symmetric 180° Appearance Early-Check (`<4 ms`) + Flip Watchdog + Near-In-Place Flip Guard** (within `max(0.10, 0.85*d)`), and **Reflective-Surface IR Depth-Dropout Guard** (prevents background-leakage teleports when `>85%` of eroded mask depth is zero). |
+| **Model-Free Onboarding Pose Estimation** | `src/model_free/pose_estimator.py` | Multi-view object-centric relative camera pose estimation with `auto` selection across **VGGT**, **LoFTR (`kornia`) + Colored/Point-to-Plane ICP (`loftr_icp`)**, and **SIFT + ICP (`icp_sift`)**, refined by **360° Open3D PoseGraph** global loop closure with adaptive Tikhonov damping and degenerate-edge fallback. |
+| **Model-Free 3D Reconstruction & Texture Baking** | `src/model_free/reconstructor.py`, `sam3d_reconstructor.py`, `hybrid_reconstructor.py`, `gs_reconstructor.py`, `tsdf_reconstructor.py`, `texture_baker.py` | 6 selectable methods: **`auto`** (multi-view: `sam3d_hybrid → 2dgs → tsdf_nvdiffrast`; single-view: `sam3d`), **`sam3d_hybrid`** (SAM 3D Objects isolated daemon prior + multi-view metric Umeyama/ICP alignment + view-span-gated differentiable GPU geometry refinement with `0.5 mm` depth commit guard + multi-view UV texture baking), **`sam3d`** (single-view generative 3D prior + depth metric scale + pre-decimation + interior-shell removal), **`2dgs`** (`gsplat==1.5.3` 2D Gaussian Splatting + depth/normal regularization + TSDF mesh extraction), **`tsdf_nvdiffrast`** (adaptive-voxel RGB-D TSDF fusion + differentiable `nvdiffrast` texture optimization), **`bundlesdf`** (legacy Neural Object Modeling fallback). UV parameterization via `xatlas` + GPU `nvdiffrast` visibility-weighted blending. |
+| **Online Engine, GUI & Robot Streaming** | `src/online/backend.py`, `gui.py`, `preview3d.py`, `camera.py`, `pose_publisher.py`, `src/vram_manager.py` | **3-thread decoupled runtime** (Capture Thread with single-slot latest frame + Single GPU/EGL Worker Thread + Drop-Oldest Async Visualization Thread `_vis_thread`), global singleton model pool, VRAM offload/restore orchestration (`vram_manager.py`), RealSense D435 disparity-domain spatial filtering & precomputed undistortion maps (`INTER_LINEAR` RGB / `INTER_NEAREST` depth), embedded interactive 3D preview (`preview3d.py`) + 360° coverage HUD, and **ZeroMQ PUB 6-DoF streaming** with optional **Hand-Eye Calibration (`T_base_cam`)**. |
 
 ---
 
-## Visualisation Results
+## Benchmarks & Visualisation Results
 
-### Animated Sequence Previews
+### Animated Sequence Previews (Intel RealSense D435)
 
-Two hand-held sequences recorded with an Intel RealSense D435 at `640×480` (`teabox_D435`: **455 frames**; `medbox_D435`: **404 frames**), showing continuous 6-DoF pose tracking through full 3D rotation and hand occlusion.
+Two hand-held sequences recorded with an Intel RealSense D435 at `640×480` (`teabox_D435`: **455 frames**; `medbox_D435`: **404 frames**), demonstrating continuous 6-DoF tracking under full 3D rotation and hand occlusion:
 
 <table align="center">
   <tr>
@@ -62,124 +84,229 @@ Two hand-held sequences recorded with an Intel RealSense D435 at `640×480` (`te
   </tr>
 </table>
 
-### YCB-Video Full-Sequence Benchmark (Zero-GT)
+### 1. YCB-Video Full 12-Scene Benchmark (Zero-GT CNOS)
 
-Evaluated on all **12 full video sequences** from [`ycbv_test_all.zip`](https://huggingface.co/datasets/bop-benchmark/ycbv/resolve/main/ycbv_test_all.zip) (`datasets/ycbv/test_all/`, `000048`–`000059`, **20,738 frames**, **98,567 object-frames**) using the default zero-GT pipeline (`python src/eval_bop_all.py --dataset_root datasets/ycbv --split test_all --mask_source cnos --render_video`):
+Evaluated on all **12 full video sequences** from [`ycbv_test_all.zip`](https://huggingface.co/datasets/bop-benchmark/ycbv/resolve/main/ycbv_test_all.zip) (`datasets/ycbv/test_all/`, `000048`–`000059`, **20,738 frames**, **98,567 object-frames**) using the strictly zero-GT CNOS pipeline (`python src/eval_bop_all.py --dataset_root datasets/ycbv --split test_all --mask_source cnos --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 --seed 0`):
 
-| Metric | Overall (12 Sequences &bull; 20,738 Frames &bull; 98,567 Object-Frames) |
-|---|---|
-| **Valid Rate** | **99.57%** (`98,147 / 98,567`) |
-| **`ADD-S@0.1d` Accuracy** | **95.84%** (`0.9584`) |
-| **Translation Error (Mean / Median)** | **9.88 mm** / **2.53 mm** |
-| **Rotation Error (Mean / Median)** | **7.34°** / **2.68°** |
-| **`ADD-S` Error (Mean / Median)** | **9.57 mm** / **3.19 mm** |
+| Milestone | Valid Rate | `ADD-S@0.1d` | Rot Err (Mean / Med) | `ADD-S` (Mean / Med) | Trans Err (Mean / Med) | Key Upgrades |
+|---|---:|---:|---:|---:|---:|---|
+| Baseline | 99.57% | 95.84% | 7.34° / 2.68° | 9.57 / 3.19 mm | 9.88 / 2.53 mm | Initial zero-GT pipeline |
+| Phase 1 | 99.82% | 96.53% | 8.17° / — | 5.65 / — mm | 3.27 / — mm | Hysteresis gating + 3-tier recovery |
+| Phase 2 | 99.79% | 99.12% (`0.99119`) | 3.92° / 2.77° | 3.83 / 3.16 mm | 3.27 / 2.53 mm | Pseudo-sym Flip Watchdog + `predict_multi` |
+| **Phase 3 (Current)** | **99.79%** | **99.12% (`0.99121`)** | **3.63° / 2.71°** | **3.80 / 3.16 mm** | **3.26 / 2.54 mm** | First-frame 180° check, ScoreNet `N>256` fix, IR depth-dropout guard, GPU occlusion masking, 3D→2D Cutie feedback |
 
 <details>
-<summary><b>Per-scene breakdown (000048–000059)</b></summary>
+<summary><b>Phase 3 per-scene breakdown (000048–000059, 20,738 frames)</b></summary>
 
 | Scene | Frames | Objects | Valid Rate | Trans Err (mm, Mean / Med) | Rot Err (deg, Mean / Med) | ADD-S (mm, Mean / Med) | `ADD-S@0.1d` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `000048` | 2,243 | 5 | 100.00% | 52.08 / 5.27 | 25.51 / 4.94 | 41.19 / 5.11 | 79.05% |
-| `000049` | 2,401 | 4 | 99.83% | 13.68 / 2.51 | 19.13 / 2.41 | 19.18 / 3.00 | 89.06% |
-| `000050` | 1,916 | 5 | 98.90% | 3.04 / 2.59 | 3.26 / 2.42 | 3.98 / 3.37 | 98.28% |
-| `000051` | 2,008 | 5 | 100.00% | 3.12 / 2.64 | 2.59 / 2.24 | 3.60 / 3.50 | 100.00% |
-| `000052` | 899 | 3 | 100.00% | 1.73 / 1.71 | 3.04 / 2.77 | 3.13 / 2.95 | 100.00% |
-| `000053` | 836 | 3 | 100.00% | 2.94 / 2.02 | 3.41 / 3.00 | 3.24 / 3.31 | 100.00% |
-| `000054` | 1,928 | 5 | 100.00% | 3.36 / 2.29 | 2.74 / 2.49 | 3.29 / 3.17 | 100.00% |
-| `000055` | 1,829 | 6 | 97.39% | 3.51 / 2.89 | 4.00 / 3.18 | 4.11 / 3.41 | 97.39% |
-| `000056` | 1,225 | 4 | 100.00% | 2.56 / 2.56 | 2.96 / 2.36 | 3.51 / 3.09 | 100.00% |
-| `000057` | 1,871 | 5 | 100.00% | 3.71 / 3.43 | 2.54 / 2.38 | 3.21 / 3.27 | 100.00% |
-| `000058` | 1,719 | 4 | 99.87% | 1.70 / 1.51 | 2.03 / 1.97 | 2.42 / 2.31 | 99.83% |
-| `000059` | 1,863 | 6 | 99.96% | 4.81 / 2.16 | 4.96 / 3.04 | 5.63 / 2.85 | 97.84% |
+| `000048` | 2,243 | 5 | 100.00% | 4.91 / 3.96 | 4.99 / 4.72 | 4.42 / 3.65 | 99.04% |
+| `000049` | 2,401 | 4 | 100.00% | 3.88 / 2.66 | 2.73 / 2.50 | 4.29 / 3.06 | 97.17% |
+| `000050` | 1,916 | 5 | 98.58% | 3.18 / 2.60 | 3.29 / 2.42 | 4.06 / 3.39 | 98.08% |
+| `000051` | 2,008 | 5 | 100.00% | 3.10 / 2.63 | 2.59 / 2.25 | 3.59 / 3.50 | 100.00% |
+| `000052` | 899 | 3 | 100.00% | 1.72 / 1.71 | 3.03 / 2.78 | 3.12 / 2.95 | 100.00% |
+| `000053` | 836 | 3 | 100.00% | 3.00 / 2.05 | 3.44 / 3.07 | 3.25 / 3.26 | 100.00% |
+| `000054` | 1,928 | 5 | 100.00% | 3.36 / 2.30 | 2.73 / 2.49 | 3.29 / 3.18 | 100.00% |
+| `000055` | 1,829 | 6 | 99.98% | 3.41 / 2.91 | 4.29 / 3.30 | 4.29 / 3.59 | 99.98% |
+| `000056` | 1,225 | 4 | 100.00% | 2.56 / 2.56 | 2.97 / 2.35 | 3.53 / 3.10 | 100.00% |
+| `000057` | 1,871 | 5 | 100.00% | 3.69 / 3.42 | 2.52 / 2.38 | 3.21 / 3.27 | 100.00% |
+| `000058` | 1,719 | 4 | 99.99% | 1.66 / 1.50 | 2.02 / 1.96 | 2.39 / 2.31 | 99.99% |
+| `000059` | 1,863 | 6 | 99.41% | 2.37 / 2.16 | 6.86 / 3.02 | 4.45 / 2.85 | 97.33% |
 
 </details>
 
+### 2. Model-Free 3D Reconstruction Benchmark (`sam3d_hybrid` 2.0)
+
+Evaluated via `src/eval_model_free_recon.py` on NVIDIA RTX 3090:
+
+| Benchmark Suite | Metric | Phase 2 | Phase 3 (`sam3d_hybrid` 2.0) | Improvement |
+|---|---|---:|---:|---|
+| RealSense 360° (3 sequences mean) | Total Recon Runtime | 201.0 s | **62.7 s** | **3.21× faster** (`ball_D435`: `473.7 s → 82.6 s`, **5.73×**) |
+| RealSense 360° (3 sequences mean) | Extent Err / Track Mask IoU | 8.4% / 0.819 | **5.7% / 0.829** | `-2.7%` scale err, `+0.010` IoU, `100%` valid |
+| RealSense `medbox_D435` | Chamfer Distance (CD-L1) | 2.20 mm | **2.04 mm** | `-0.16 mm` |
+| YCB-V 3 objects (`obj_2/4/14`) | Downstream Tracking `Acc@0.1d` | 0.550 | **0.653** | **`+10.3%`** (`obj_000014`: `0.650 → 0.960`, `obj_000004` CD-L1: `2.73 → 2.42 mm`) |
+| `hand_cream` proxy | RGB L1 / Depth L1 / ADD(-S) / CNOS | 0.099 / 2.33 mm / 24.32 mm / 0.722 | **0.075 / 2.27 mm / 23.43 mm / 0.737** | All 4 metrics improved |
+
+### 3. Runtime Throughput & ZeroMQ Latency (RTX 3090, Online Mode `deterministic=False`)
+
+| Workload | Latency / Throughput | Notes |
+|---|---|---|
+| **CNOSv2 162-view Template Prep** | **0.97–1.83 s** (vs `31.54 s` CPU `pyrender`) | GPU `nvdiffrast` batched renderer (**17–32× faster**, mean DINOv3 cos sim `0.9780`) |
+| **CNOSv2 Warm Segmentation** | **363.1 ms** (depth) / **225.5 ms** (excl 50% + depth) | Static `sam2.image_encoder` compile + early-IoU decoder pruning (**3.2× faster** vs ~730 ms baseline) |
+| **Online Tracking (1 Object)** | **11.90 ms med (84.0 FPS)** / 22.19 ms mean (45.1 FPS) | CUDA Graph `B=1` + async `_vis_thread` + periodic render consistency & flip watchdog |
+| **Online Tracking (3 Objects, cluttered)** | **25.64 ms med (39.0 FPS)** / 37.81 ms mean (26.4 FPS) | `predict_multi` CUDA Graph `B=3` + GPU in-place `0.05 ms` occlusion ROI (**3.04× faster** than single-obj fallback) |
+| **Online Tracking (5 Objects, cluttered)** | **41.86 ms med (23.9 FPS)** / 63.93 ms mean (15.6 FPS) | `predict_multi` CUDA Graph `B=5` across 5 YCB-V objects simultaneously |
+| **ZeroMQ PUB→SUB E2E Loopback** | **0.227 ms** (1 obj) / **0.293 ms** (3 obj) / **0.382 ms** (5 obj) | Includes JSON serialization + hand-eye `T_base_cam @ T_cam_obj` transform (`p95 < 0.46 ms`) |
+
 ---
 
-## Quick Start
+## Operating Modes & Quick Start
 
-All commands run from the repository root with the `pipeline` environment active. Tracking scripts open an OpenCV window by default; pass `--no_vis` on headless machines.
+All commands run from the repository root with the `pipeline` conda environment active. On headless Linux servers (or when using EGL offscreen rendering), prefix with `PYOPENGL_PLATFORM=egl` (and `QT_QPA_PLATFORM=offscreen` for headless GUI tests).
 
-### 1. Record an RGB-D Sequence (Intel RealSense)
+### Mode 1: Online Model-Based Real-Time GUI (Single- & Multi-Object)
+
+Place metric CAD models (in **meters**) under `assets/objects/<name>/mesh/mesh.obj` (see [assets/objects/README.md](assets/objects/README.md)):
 
 ```bash
+# Single-object live RealSense D435:
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --mode model-based --width 640 --height 480 --fps 30 --object medbox [--auto_init]
+
+# Multi-object live RealSense D435 (comma-separated object pool):
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --mode model-based --objects "tissue,hand_cream" --width 640 --height 480 --fps 30
+
+# Faster SAM 2.1 variant or disable torch.compile if desired:
+PYOPENGL_PLATFORM=egl python src/run_online.py --object medbox --sam2-variant base_plus [--no-compile]
+```
+
+**GUI Workflow**: Select one or more objects &rarr; **`1. Initialise`** (loads mesh, loads optional `symmetry.json`, renders/caches 162-view templates + DINOv3 descriptors in `cache/templates/<name>/`) &rarr; **`2. Segment`** (in-memory CNOSv2 segmentation) &rarr; **`3. Start Pose`** / **`Stop Pose`** (or one-click **`Segment & Track`**). Auxiliary viewport switches live between **`CNOS Segmentation`**, **`Live Cutie 2D Mask`**, and **`Depth Colormap (m)`**.
+
+### Mode 2: Online Model-Free Onboarding, 3D Reconstruction & Real-Time Tracking
+
+Track brand-new rigid objects with **no pre-existing CAD model**:
+
+```bash
+# Interactive GUI (RealSense D435):
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --mode model-free --recon-method auto --width 640 --height 480 --fps 30
+
+# Force single-view SAM 3D Objects reconstruction (N == 1 frame):
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --mode model-free --recon-method sam3d --allow-single-view --width 640 --height 480 --fps 30
+
+# Headless automated model-free replay with CLI prompt:
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --mode model-free --replay offline/medbox_D435 --no-gui \
+    --prompt-bbox "180,140,420,360" --recon-method sam3d_hybrid --onboarding-frames 30
+```
+
+**Model-Free GUI Workflow**:
+1. **Prompt Segmentation**: Draw a 2D bounding box (or left-click foreground / right-click background points) on the live video feed to segment the target with SAM 2.1.
+2. **Onboarding Capture**: Click **`Start Onboarding`** and slowly rotate the object/camera while live Cutie tracks the mask. Watch the **360° Azimuth Coverage HUD** (`pb_onb_coverage`, 12 angular sectors) and embedded real-time 3D point-cloud preview. Supports `Pause/Resume Auto`, manual `Capture Frame` (`Space`), and `Add More Views`.
+3. **3D Reconstruction & Preview**: Select reconstruction method (`Auto`, `SAM 3D Hybrid`, `SAM 3D Objects (1-View)`, `2DGS`, `TSDF + nvdiffrast`, `BundleSDF`) and click **`Finish & Reconstruct`**. Inspect the reconstructed textured mesh directly inside the **3D Reconstruction Preview** widget (orbit/pan/zoom/Reset View).
+4. **Track or Persist**: Click **`Start Tracking`** immediately, **`Save CAD`** (exports to `assets/objects/<name>/mesh/mesh.obj`), or one-click **`Save & Add Multi`** (exports CAD, switches to Model-Based mode, and appends the newly built object to the active multi-object tracking pool).
+
+### Mode 3: Online Camera-Free Replay Debugging (`--replay`)
+
+Replay any recorded `offline/<name>/` RGB-D sequence through the exact online backend & GUI without plugging in a camera:
+
+```bash
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --replay offline/medbox_D435 --object medbox --fps 15 --start_paused
+```
+
+Replay-only controls: **`Pause/Resume`**, **`Step`** (single-frame stepping without drifting KF), **`Restart`**, and **`Use Frame-0 Mask`** (bypasses CNOS using `offline/<name>/masks/000000.png`).
+
+### Mode 4: Robot Integration via ZeroMQ (`--pose-pub`) & Hand-Eye Calibration (`--hand-eye`)
+
+Stream real-time 6-DoF poses (in both camera frame and robot base frame) over ZeroMQ `PUB` with `<0.4 ms` latency:
+
+```bash
+PYOPENGL_PLATFORM=egl python src/run_online.py \
+    --mode model-based --objects "medbox,teabox" \
+    --pose-pub "tcp://*:5555" \
+    --hand-eye path/to/T_base_cam.npy   # supports .npy, .json ({"T_base_cam": 4x4}), or .txt (4x4)
+```
+
+<details>
+<summary><b>ZeroMQ multipart message schema &amp; minimal Python subscriber example</b></summary>
+
+Each frame publishes a 2-part message `[b"pose", utf8_json_bytes]`:
+```json
+{
+  "frame_id": "000042",
+  "timestamp": 1733328000.123,
+  "mode": "model-based",
+  "fps": 38.5,
+  "has_hand_eye": true,
+  "active_objects": ["medbox"],
+  "objects": {
+    "medbox": {
+      "valid": true,
+      "fail_count": 0,
+      "bbox_2d": [210, 145, 132, 98],
+      "position_cam_m": [-0.042, 0.015, 0.612],
+      "quat_cam_xyzw": [0.01, -0.02, 0.70, 0.71],
+      "T_cam_obj": [[...], [...], [...], [0, 0, 0, 1]],
+      "position_base_m": [0.512, -0.104, 0.245],
+      "quat_base_xyzw": [0.02, 0.01, 0.00, 0.99],
+      "T_base_obj": [[...], [...], [...], [0, 0, 0, 1]]
+    }
+  }
+}
+```
+
+```python
+import json, zmq
+sub = zmq.Context.instance().socket(zmq.SUB)
+sub.setsockopt(zmq.SUBSCRIBE, b"pose")
+sub.connect("tcp://127.0.0.1:5555")
+while True:
+    topic, payload = sub.recv_multipart()
+    msg = json.loads(payload.decode("utf-8"))
+    for name, obj in msg["objects"].items():
+        if obj["valid"]:
+            print(msg["frame_id"], name, obj.get("position_base_m", obj["position_cam_m"]))
+```
+
+</details>
+
+### Mode 5: Offline Single-Object & Multi-Object Tracking (Model-Based & Model-Free)
+
+```bash
+# Record a new RealSense RGB-D sequence (Space to record, q to quit):
 python src/run_realsense.py --obj_path <name> --width 640 --height 480 --fps 30
-```
 
-Press `Space` to start/stop recording and `q` to quit. Frames are saved to `offline/<name>/rgb/` and `depth/`, alongside `cam_K.txt` and `depth_scale.txt` (an empty `masks/` folder is also created).
-
-### 2. Provide a Metric 3D Mesh
-
-Place the object's metric CAD mesh (units in **meters**) at `offline/<name>/mesh/mesh.obj` (with `.mtl` and textures if textured).
-
-### 3. Generate Frame-0 Mask with CNOS (Optional)
-
-```bash
+# Optional offline frame-0 CNOS mask generation:
 bash cnosv2/src/scripts/render_pipeline.sh <name>
-bash cnosv2/src/scripts/inference_pipeline.sh <name> [000000]
+bash cnosv2/src/scripts/inference_pipeline.sh <name> 000000
+
+# Offline Single-Object (Model-Based):
+PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase <name> \
+    --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 [--symmetry_file <path.json>] [--seed 0] [--no_vis]
+
+# Offline Single-Object (Model-Free):
+PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase <name> --mode model-free \
+    --prompt-bbox "x1,y1,x2,y2" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
+
+# Offline Multi-Object (Model-Based or Model-Free):
+PYOPENGL_PLATFORM=egl python src/run_offline_multi.py --testcases "<name_a>,<name_b>" \
+    --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 \
+    [--symmetry_files "<sym_a.json>,<sym_b.json>"] [--mode model-based|model-free] [--seed 0] [--no_vis]
+
+# Encode visualization PNGs to MP4:
+python src/run_offline_video.py --testcase <name> --fps 30
 ```
 
-This writes `offline/<name>/masks/000000.png` (`0/255`). Note that `inference_pipeline.sh` explicitly passes `--stability_score_thresh 0.8` (overriding the `0.97` default in `sam2.yaml` / `inference_custom.py`). Any externally supplied `0/255` mask at `masks/000000.png` works identically.
-
-### 4. Run Single-Object Tracking & Export Video
+### Mode 6: BOP / YCB-Video Evaluation (`cutie` / `gt` / zero-GT `cnos`)
 
 ```bash
-python src/run_offline.py --testcase <name> \
-    --est_refine_iter 10 --track_refine_iter 3 --kf_scale 0.05 [--symmetry_file <path.json>] [--seed 0] [--no_vis]
+# Single BOP scene:
+PYOPENGL_PLATFORM=egl python src/run_bop_multi.py \
+    --dataset_root datasets/ycbv --split test --scene 000048 \
+    --mask_source cnos [--obj_ids 1,6] [--max_frames 0] [--seed 0] [--no_vis]
 
-python src/run_offline_video.py --testcase <name> [--fps 30]
+# Full 12-scene batch evaluation with isolated subprocesses, checkpointed --resume, and summary aggregation:
+PYOPENGL_PLATFORM=egl python src/eval_bop_all.py \
+    --dataset_root datasets/ycbv --split test_all \
+    --mask_source cnos --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 \
+    [--scenes 000048,000049] [--render_video --fps 30] [--resume]
 ```
 
-- **Symmetry**: Automatically loads `offline/<name>/symmetry.json` if present, or overrides it via `--symmetry_file`; omitting symmetry preserves standard asymmetric tracking.
-- **Determinism**: `--seed` (default `0`) enforces deterministic initialization across runs (`CUBLAS_WORKSPACE_CONFIG=:4096:8`, `torch.use_deterministic_algorithms(True)`).
-- **Recovery**: Tracking loss (`NaN`), out-of-view re-entry, and large inter-frame jumps automatically trigger 2D-3D consistency gating, `ObjectTrack.reregister()`, and lazy `CnosReDetector` (`src/redetector.py`) when SAM 2.1 + DINOv3 weights are installed.
+- `--mask_source cnos`: **strict zero-GT mode** (`BopScene(..., load_gt=False)` during inference; discovers targets via `--obj_ids`, `test_targets_bop19.json`, or `models/obj_*.ply`; evaluates against `scene_gt.json` strictly post-inference).
+- `--mask_source cutie`: initializes Cutie from frame-0 GT `mask_visib/` and tracks via Cutie + lazy `CnosReDetector` for late-appearing objects.
+- `--mask_source gt`: uses GT `mask_visib/` on every frame (isolates 6-DoF pose accuracy from 2D segmentation).
 
-### 5. Run Multi-Object Tracking (Shared Sequence)
-
-Prepare one `offline/<name>/` directory per object containing the shared `rgb/`, `depth/`, `cam_K.txt`, `depth_scale.txt`, and each object's own `mesh/` and `masks/000000.png` (plus optional `symmetry.json`):
+### Mode 7: Model-Free 3D Reconstruction Benchmark (`eval_model_free_recon.py`)
 
 ```bash
-python src/run_offline_multi.py --testcases "<name_a>,<name_b>" \
-    --est_refine_iter 10 --track_refine_iter 3 --kf_scale 0.05 [--symmetry_files "<sym_a.json>,<sym_b.json>"] [--seed 0] [--no_vis]
+PYOPENGL_PLATFORM=egl python src/eval_model_free_recon.py \
+    --methods sam3d_hybrid,2dgs,tsdf_nvdiffrast \
+    --output_dir results/recon_bench \
+    [--skip_ycbv] [--skip_realsense] [--skip_hand_cream] [--skip_pose_eval]
 ```
-
-- `--symmetry_files` accepts a comma-separated list aligned with `--testcases` (an empty entry such as `"<sym_a.json>,"` falls back to `offline/<name>/symmetry.json` if present).
-- Single-object loss and recovery use isolated `Cutie.reinitialize_object()` + `reregister()` without disturbing sibling objects.
-
-### 6. Run BOP / YCB-Video Evaluation
-
-```bash
-python src/run_bop_multi.py --scene 000048 \
-    --dataset_root datasets/ycbv --split test \
-    [--obj_ids 1,6] [--max_frames 20] [--mask_source cutie|gt|cnos] [--seed 0] [--no_vis]
-
-# Batch multi-scene evaluation + video rendering + summary aggregation (eval_summary.json & bop_results.csv):
-python src/eval_bop_all.py --dataset_root datasets/ycbv --split test_all \
-    --mask_source cnos [--scenes 000048,000049] [--render_video --fps 30] [--resume]
-```
-
-- `--mask_source cutie` (default): initializes Cutie from ground-truth `mask_visib/` and propagates masks with Cutie for subsequent frames; instances absent from frame 0 are dynamically registered upon first appearance via lazy `CnosReDetector`.
-- `--mask_source gt`: skips Cutie entirely and uses ground-truth `mask_visib/` on every frame, including late-appearing instances absent from frame 0.
-- `--mask_source cnos`: **zero-GT mode** — never reads `scene_gt.json` or `mask_visib/` during inference (`BopScene(..., load_gt=False)`); initializes frame 0 and recovers lost/late-appearing objects via lazy `CnosReDetector` (discovering target objects from `--obj_ids`, `test_targets_bop19.json`, or `models/obj_*.ply`), and evaluates poses against `scene_gt.json` strictly post-inference via `load_gt_data()` when available.
-- `src/eval_bop_all.py` runs each scene in an isolated subprocess (guaranteeing clean CUDA/Cutie memory between scenes), optionally encodes `pose_vis.mp4` (`--render_video`), supports checkpointed restarts (`--resume`), and aggregates all scenes into `results/<prefix>summary/`.
-- Across large sparse keyframe jumps, 2D-3D consistency gating and `reregister()` automatically re-acquire poses.
-
-### 7. Online Real-Time GUI
-
-Place metric CAD models in the dedicated object asset library `assets/objects/<name>/mesh/mesh.obj` (see [assets/objects/README.md](assets/objects/README.md)), then launch the PySide6 desktop GUI:
-
-```bash
-# Live Intel RealSense RGB-D stream:
-python src/run_online.py [--width 640 --height 480 --fps 30] [--object medbox] [--hardware_reset]
-
-# Camera-free replay debugging using any offline/ sequence:
-python src/run_online.py --replay offline/medbox_D435 --object medbox --fps 15 --start_paused
-```
-
-- **Workflow**: Select an object &rarr; click **`1. Initialise`** (loads CAD mesh, renders/reuses 42-view templates and DINOv3 features under `cache/templates/<name>/`) &rarr; **`2. Segment`** (captures current frame, runs in-memory SAM 2.1 + DINOv3 segmentation, previews overlay) &rarr; **`3. Start Pose`** / **`Stop Pose`** (or one-click **`Segment & Track`**).
-- **Dual Viewports**: Main viewport renders live RGB with 3D OBB, XYZ axes, and HUD overlay; auxiliary viewport switches live between **`CNOS Segmentation`**, **`Live Cutie 2D Mask`**, and **`Depth Colormap (m)`**.
-- **Replay Debugging (`--replay`)**: Adds `Pause/Resume`, `Step` (exact single-frame stepping without advancing the KF while paused), `Restart`, and `Use Frame-0 Mask` controls.
-- **Live Controls & Telemetry**: Hot-adjustable `est_refine_iter`, `track_refine_iter`, `kf_scale`, `conf_threshold`, `stability_score_thresh`, and `template_radius`, with real-time Camera/Tracking FPS, latency (ms), CNOS score, translation (mm), XYZ Euler angles (deg), 2D bbox, and lost-frame streak.
 
 ---
 
@@ -187,29 +314,30 @@ python src/run_online.py --replay offline/medbox_D435 --object medbox --fps 15 -
 
 | Path | Description | Tracked in Repo? |
 |---|---|---|
-| `src/` | Core offline & online tracking pipeline (`run_offline.py`, `run_offline_multi.py`, `run_bop_multi.py`, `eval_bop_all.py`, `run_offline_video.py`, `run_realsense.py`, `run_online.py`, `online/`, `redetector.py`, `VOT.py`, `multi_tracker.py`, `utils/`) | Yes |
-| `tests/` | CPU unit tests, PySide6 offscreen GUI tests, and opt-in GPU / RealSense tests | Yes |
-| `docs/` | README figures (`docs/images/`) and CNOS patch (`docs/cnosv2_changes_vs_upstream_298d1f3.patch`) | Yes |
-| `assets/objects/` | Dedicated CAD object asset library for online mode (`<name>/mesh/mesh.obj`) | Layout README only |
-| `cache/` | Local rendered CNOS template and DINOv3 feature caches for online mode | **No** |
-| `FoundationPose/` | Vendored FoundationPose with local build fixes (PR #369, C++17, CUDA 12.8) and deterministic `compute_mesh_diameter()` / `set_seed()`. NVIDIA non-commercial license | Yes (source only) |
-| `Cutie/` | Vendored Cutie video object segmentation | Yes (source only) |
-| `cnosv2/` | Vendored CNOS adapted to SAM 2.1 + DINOv3 for offline first-frame segmentation | Yes (source only) |
-| `cnosv2/sam2_repo/`, `cnosv2/dinov3_repo/` | Unmodified upstream SAM 2 and DINOv3 at pinned commits | **No** (clone during setup) |
-| `*/weights/`, `*/checkpoints/` | Pretrained model checkpoints | **No** (download separately) |
-| `offline/`, `results/` | Recorded sequences and tracking outputs | **No** |
-| `datasets/` | BOP-format datasets (e.g. `datasets/ycbv/`) for `run_bop_multi.py` | **No** |
+| `src/` | Core tracking, CLI runners, unified config (`config.py`), VRAM manager (`vram_manager.py`), `multi_tracker.py`, `redetector.py`, `VOT.py`, `eval_bop_all.py`, `eval_model_free_recon.py` | Yes |
+| `src/model_free/` | Model-free 3D reconstruction suite (`reconstructor.py`, `sam3d_reconstructor.py`, `hybrid_reconstructor.py`, `gs_reconstructor.py`, `tsdf_reconstructor.py`, `pose_estimator.py`, `texture_baker.py`, `segmentor.py`, `types.py`) | Yes |
+| `src/online/` | Real-time online backend (`backend.py`), PySide6 GUI (`gui.py`, `theme.py`), embedded 3D preview (`preview3d.py`), CNOS service (`cnos_service.py`), camera/replay sources (`camera.py`), ZeroMQ publisher (`pose_publisher.py`), asset manager (`assets.py`) | Yes |
+| `src/utils/` | `kalman_filter_6d.py`, `pose_utils.py`, `bop_utils.py`, `cnos_utils.py`, `offline_io.py`, `visualization.py` | Yes |
+| `scripts/` | Idempotent reconstruction dependency setup/verification script (`setup_recon_deps.sh`) | Yes |
+| `tests/` | 559 tests across core CPU unit tests, E2E online client (Tier 1–4), model-free E2E, Tier-5 adversarial, determinism, GPU smoke, online GPU, and RealSense D435 hardware tests | Yes |
+| `docs/` | `GUIDE_ZH.md`, `PROJECT_MEMORY.md`, README figures (`docs/images/`), CNOS upstream diff patch | Yes |
+| `assets/objects/` | Online CAD object library (`<name>/mesh/mesh.obj` + optional `symmetry.json`) | Layout README only |
+| `FoundationPose/` | Vendored FoundationPose (CUDA 12.8 / C++17 fixes, C2F registration, LOD rasterization, `B=1..16` CUDA Graphs, `predict_multi` with GPU `occ_roi`, deterministic seeding). NVIDIA non-commercial license | Yes (source only) |
+| `Cutie/` | Vendored Cutie VOT (`torch.amp.autocast('cuda')` fixes, AMP/compile support) | Yes (source only) |
+| `cnosv2/` | Vendored CNOS adapted to SAM 2.1 + DINOv3 (static `image_encoder` compile, early-IoU decoder pruning, depth/exclude prompt pruning) | Yes (source only) |
+| `cnosv2/sam2_repo/`, `cnosv2/dinov3_repo/`, `third_party/sam-3d-objects/` | Unmodified upstream repositories at pinned commits | **No** (clone during setup) |
+| `*/weights/`, `*/checkpoints/`, `cache/`, `offline/`, `results/`, `datasets/` | Model weights, template caches, recordings, outputs, datasets | **No** |
 
 ---
 
-## Installation
+## Installation & Model Weights
 
 <details>
-<summary><b>Step-by-step environment, C++/CUDA extensions, and dependency setup</b></summary>
+<summary><b>Step-by-step environment, C++/CUDA extensions, reconstruction deps, and isolated SAM 3D setup</b></summary>
 
-**Prerequisites:** Linux, an NVIDIA GPU supporting CUDA 12.8, CUDA 12.8 toolkit (`nvcc`), `cmake`, a C++17 compiler compatible with CUDA 12.8 (tested with GCC 12.4), and `conda` or `mamba`.
+**Prerequisites:** Linux (Ubuntu), NVIDIA GPU supporting CUDA 12.8, CUDA 12.8 toolkit (`nvcc`), `cmake`, GCC 12.4 (C++17), and `conda` or `mamba`.
 
-#### 1. Clone Repository and Pinned Upstream Sub-Repos
+#### 1. Clone Repository & Pinned Upstream Sub-Repos
 
 ```bash
 git clone https://github.com/JZhao12/Pose-Pipeline.git
@@ -221,13 +349,12 @@ git clone https://github.com/facebookresearch/dinov3.git cnosv2/dinov3_repo
 git -C cnosv2/dinov3_repo checkout 54694f7627fd815f62a5dcc82944ffa6153bbb76
 ```
 
-#### 2. Create Conda/Mamba Environment
+#### 2. Create `pipeline` Environment (Python 3.10 + CUDA 12.8)
 
 ```bash
 mamba create -n pipeline python=3.10 pip -y
 mamba activate pipeline
 
-# Pin CUDA 12.8 if multiple toolkits exist on the system:
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH="$CUDA_HOME/bin:$PATH"
 export LD_LIBRARY_PATH="$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
@@ -240,7 +367,6 @@ cd cnosv2
 pip install -r requirements.txt            # pins torch==2.8.0 / torchvision==0.23.0 (cu128)
 pip install git+https://github.com/facebookresearch/hand_tracking_toolkit.git
 pip install git+https://github.com/facebookresearch/segment-anything.git
-# --no-build-isolation reuses installed torch (cu128) and builds sam2/_C.so against CUDA 12.8
 pip install --no-build-isolation -e "./sam2_repo[notebooks]"
 pip install -r dinov3_repo/requirements.txt
 cd ..
@@ -260,227 +386,165 @@ python -m pip install --no-cache-dir --no-build-isolation git+https://github.com
 python -m pip install --no-cache-dir kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.8.0_cu128.html
 pip install https://github.com/MiroPsota/torch_packages_builder/releases/download/pytorch3d-0.7.9/pytorch3d-0.7.9%2Bpt2.8.0cu128-cp310-cp310-linux_x86_64.whl
 
-# Build C++/CUDA extensions (set TORCH_CUDA_ARCH_LIST explicitly when cross-compiling, e.g. 8.6 or 8.9):
+# Build C++/CUDA extensions (set TORCH_CUDA_ARCH_LIST=8.6 or 12.0 for your GPU):
 CMAKE_PREFIX_PATH="$CONDA_PREFIX/lib/python3.10/site-packages/pybind11/share/cmake/pybind11:$CONDA_PREFIX" \
 bash build_all_conda.sh
 cd ..
 ```
 
-#### 5. Cutie, RealSense Driver, and Test Tools
+#### 5. Cutie, RealSense, GUI, ZeroMQ & 3D Reconstruction Dependencies
 
 ```bash
-# Reconcile cross-subproject dependency constraints:
 pip install -e Cutie "numpy==1.26.4" "huggingface-hub>=0.34.0,<1.0" "gradio<6" \
     "wandb>=0.19" "warp-lang>=1.7,<2" "ml-dtypes==0.5.4"
-pip install pyrealsense2==2.53.1.4623     # optional: for src/run_realsense.py & src/run_online.py
-pip install PySide6                        # optional: for src/run_online.py GUI
-pip install pytest                         # optional: for tests/
+pip install pyrealsense2==2.53.1.4623 PySide6 pyzmq pytest
+
+# Install & verify gsplat==1.5.3 (2DGS) and pre-cache kornia LoFTR without touching core pins:
+bash scripts/setup_recon_deps.sh
+```
+
+#### 6. Optional Isolated `sam3d` Environment (for `sam3d` & `sam3d_hybrid`)
+
+**Do NOT install SAM 3D Objects into the `pipeline` conda environment** (it requires Python 3.11 and conflicting dependencies). Pose-Pipeline communicates with `sam3d` over a persistent isolated subprocess daemon (`src/model_free/sam3d_reconstructor.py`):
+
+```bash
+git clone https://github.com/facebookresearch/sam-3d-objects.git third_party/sam-3d-objects
+git -C third_party/sam-3d-objects checkout f91db411c50efee93d8db7aeb323885650f6f722
+# Follow third_party/sam-3d-objects/doc/setup.md to create isolated conda env named 'sam3d'
+# and download gated HF weights (facebook/sam-3d-objects) into third_party/sam-3d-objects/checkpoints/hf/
 ```
 
 </details>
 
-## Model Weights
-
 <details>
-<summary><b>Checkpoint locations and download instructions</b></summary>
+<summary><b>Model Weights &amp; Checkpoint Locations</b></summary>
 
 | Component | Weight File(s) | Target Directory | Source |
 |---|---|---|---|
-| **SAM 2.1** | `sam2.1_hiera_large.pt` | `cnosv2/sam2_repo/checkpoints/` | `cd cnosv2/sam2_repo/checkpoints && ./download_ckpts.sh` |
-| **DINOv3** | `dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth` (ViT-L/16 `torch.hub` format) | `cnosv2/dinov3_repo/weights/` | Request access via [Meta DINOv3 Downloads](https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/) (`wget` signed URL; Hugging Face `model.safetensors` is incompatible) |
-| **FoundationPose** | `2023-10-28-18-33-37/` (refiner) and `2024-01-11-20-02-45/` (scorer) | `FoundationPose/weights/` | [Google Drive](https://drive.google.com/drive/folders/1DFezOAD0oD1BblsXVxqDsl8fj0qzB82i?usp=sharing) from the FoundationPose README |
+| **SAM 2.1** | `sam2.1_hiera_large.pt` *(optional: `base_plus`, `small`)* | `cnosv2/sam2_repo/checkpoints/` | `cd cnosv2/sam2_repo/checkpoints && ./download_ckpts.sh` |
+| **DINOv3** | `dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth` (`torch.hub` format) | `cnosv2/dinov3_repo/weights/` | [Meta DINOv3 Downloads](https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/) (`model.safetensors` is incompatible) |
+| **FoundationPose** | `2023-10-28-18-33-37/` (refiner) and `2024-01-11-20-02-45/` (scorer) | `FoundationPose/weights/` | [FoundationPose Google Drive](https://drive.google.com/drive/folders/1DFezOAD0oD1BblsXVxqDsl8fj0qzB82i?usp=sharing) |
 | **Cutie** | `cutie-base-mega.pth` | `Cutie/weights/` | `cd Cutie && python cutie/utils/download_models.py` |
-
-SAM 2 and DINOv3 repo paths are configured in `cnosv2/configs/user/default.yaml` (`./sam2_repo` and `./dinov3_repo` relative to `cnosv2/`).
+| **LoFTR** *(model-free)* | Auto-cached `outdoor` weights | `~/.cache/torch/hub/checkpoints/` | Auto-downloaded via `kornia.feature.LoFTR(pretrained="outdoor")` |
+| **SAM 3D Objects** *(optional)* | `pipeline.yaml` + checkpoints | `third_party/sam-3d-objects/checkpoints/hf/` | Gated HuggingFace `facebook/sam-3d-objects` |
 
 </details>
 
 ---
 
-## Data Layout
+## Data Layout & Outputs
 
-### Offline Sequences (`offline/<name>/`)
+<details>
+<summary><b>Directory schemas for offline sequences, BOP datasets, online assets, symmetry.json, and outputs</b></summary>
 
-```text
-offline/<name>/
-├── rgb/000000.png, 000001.png, ...     # 8-bit RGB images (sorted lexicographically)
-├── depth/000000.png, ...               # 16-bit depth images (raw sensor units)
-├── masks/000000.png                    # Frame-0 binary mask (0/255); only frame 0 is needed
-├── mesh/mesh.obj (+ .mtl, textures)    # Rigid object CAD model (in meters)
-├── cam_K.txt                           # 3x3 color camera intrinsics matrix
-├── depth_scale.txt                     # Meters per depth unit (e.g. 0.001 for D435, 0.00025 for L515)
-└── symmetry.json                       # Optional BOP-compatible symmetry metadata ("m" default, or "mm")
-```
+- **Offline Sequences (`offline/<name>/`)**: `rgb/000000.png..`, `depth/000000.png..` (16-bit raw depth), `masks/000000.png` (`0/255`, frame-0 only), `mesh/mesh.obj` (+ `.mtl`/textures, in **meters**), `cam_K.txt` (`3×3`), `depth_scale.txt` (meters per raw unit, e.g., `0.001` for D435), and optional `symmetry.json` (BOP schema with `"unit": "m" | "mm"`, `"symmetries_discrete"`, `"symmetries_continuous"`).
+- **Online Assets (`assets/objects/<name>/`)**: `mesh/mesh.obj` (or `.ply`) in **meters** + optional `symmetry.json`. Rendered 162-view CNOS templates & DINOv3 features are fingerprinted and cached under `cache/templates/<name>/` (`meta.json`, `ref_feats.pt`, optional `*.png`).
+- **Offline Outputs (`results/<name>/`)**: `ob_in_cam/<frame>.txt` (`4×4`, **original mesh frame**, meters), `pose.npy` (`(N,4,4)`, failed frames `NaN`), `bbox_2d.txt` (`x y w h`, lost = `-1 -1 0 0`), `pose_visualization/`, `reconstructed_model/model.obj` (in model-free mode). Multi-object `run_offline_multi.py` writes combined `pose_visualization/` under the **first** testcase only.
+- **BOP Outputs (`results/<prefix><scene>/`)**: per-object `obj_<id>[_<inst>]/`, `bop_results.csv` (official BOP CSV with `t` in mm), `eval.json`, `frame_ids.txt`, `run.log`, optional `pose_vis.mp4`; batch summary under `results/<prefix>summary/eval_summary.json`.
 
-Both depth (after multiplying by `depth_scale`) and mesh coordinates must be in **meters**.
-
-When `symmetry.json` (or `--symmetry_file` / `--symmetry_files`) is provided, it follows the BOP symmetry schema with an explicit unit field:
-- `"unit"`: `"m"` (default, meters) or `"mm"` (scales `symmetries_discrete` translation components and `symmetries_continuous` `offset` vectors by `1e-3`).
-- `"symmetries_discrete"`: list of `4×4` (or 16-element) rigid transformation matrices.
-- `"symmetries_continuous"`: list of `{"axis": [x, y, z], "offset": [x, y, z]}` entries (`offset` optional, defaults to `[0, 0, 0]`); discretized at `5°` steps into `symmetry_tfs` for `FoundationPose` and passed as `continuous_axes` to `KalmanFilter6D` to suppress spin-axis jitter.
-
-```json
-{
-  "unit": "m",
-  "symmetries_discrete": [
-    [
-      [-1, 0, 0, 0],
-      [ 0, 1, 0, 0],
-      [ 0, 0,-1, 0],
-      [ 0, 0, 0, 1]
-    ]
-  ],
-  "symmetries_continuous": [
-    { "axis": [0.0, 1.0, 0.0], "offset": [0.0, 0.0, 0.0] }
-  ]
-}
-```
-
-### BOP Datasets (`datasets/<dataset>/<split>/<scene>/`)
-
-```text
-datasets/ycbv/
-├── models/             obj_000001.ply + obj_000001.png, ..., models_info.json   (mm, textured)
-├── models_eval/        decimated meshes for ADD / ADD-S evaluation              (optional)
-├── test/<scene>/       BOP keyframe split (rgb/, depth/, mask_visib/, scene_camera.json, scene_gt.json)
-└── test_all/<scene>/   Full video sequences from ycbv_test_all.zip (000048–000059, 20,738 frames)
-```
-
-### Online Object Assets & Template Cache (`assets/objects/`, `cache/templates/`)
-
-```text
-assets/objects/
-└── <name>/
-    └── mesh/mesh.obj (+ .mtl, textures)   # Metric CAD model in meters (.obj/.ply also supported)
-
-cache/templates/
-└── <name>/
-    ├── 000000.png .. 000041.png           # 42-view rendered RGBA templates (auto-rebuilt on mesh/param change)
-    ├── meta.json                          # Mesh fingerprint, camera K, resolution, radius, lighting metadata
-    └── ref_feats.pt                       # Cached DINOv3 template descriptors
-```
+</details>
 
 ---
 
-## Outputs
+## Debugging, Tuning & Environment Variables
 
-### Single- and Multi-Object Offline Mode (`results/<name>/`)
+### Environment Variables Reference
 
-| Artifact | Format & Content |
-|---|---|
-| `ob_in_cam/<frame>.txt` | `4×4` object-to-camera transform (translation in meters, **original mesh frame**); omitted on failed frames |
-| `pose.npy` | `(N, 4, 4)` pose array matching frame count; failed frames are `NaN` |
-| `bbox_2d.txt` | Per-frame `x y w h` 2D bounding box; `-1 -1 0 0` when the target is lost |
-| `mask_visualization/`, `bbox_visualization/`, `pose_visualization/` | Per-frame overlays (`run_offline.py`); `run_offline_video.py` encodes `pose_visualization/` into `pose_vis.mp4` |
+| Variable | Default | Purpose |
+|---|---|---|
+| `PYOPENGL_PLATFORM` | Auto `egl` when no `DISPLAY` | Set `egl` on headless Linux or when PySide6 OpenGL conflicts with pyrender/EGL. |
+| `QT_QPA_PLATFORM` | System default | Set `offscreen` for headless GUI tests or CI runs. |
+| `PP_TORCH_COMPILE` | `1` (off in deterministic mode) | Set `0` (or pass `--no-compile`) to disable PyTorch 2.x `torch.compile` on SAM 2.1 `image_encoder`, Cutie, and FoundationPose large-batch paths. |
+| `PP_SAM2_VARIANT` | `large` | Switch SAM 2.1 weights (`large` / `base_plus` / `small`) to trade accuracy vs latency. |
+| `PP_CNOS_TEMPLATE_BACKEND` | `nvdiffrast` (GPU) | Set `pyrender` to force legacy CPU/EGL template rendering for A/B debugging. |
+| `PP_COMPILE_DINOV3` | `0` (eager BF16) | Opt-in `torch.compile` for DINOv3 (kept `0` by default to avoid dynamic-shape compile stalls). |
+| `CUBLAS_WORKSPACE_CONFIG` | `:4096:8` (auto-set) | Required by CUDA `>= 10.2` when `--deterministic` / `--seed` strict determinism is enabled. |
+| `TRITON_CACHE_DIR` / `TORCHINDUCTOR_CACHE_DIR` | UID-scoped `/tmp/pose_pipeline_*_cache_<uid>` fallback | Automatically falls back to writable `/tmp` if `$HOME` is read-only. |
+| `SAM3D_OBJECTS_DIR` / `SAM3D_CHECKPOINT` / `SAM3D_PYTHON` | Auto-discovered (`third_party/sam-3d-objects`, `sam3d` conda env) | Explicit overrides for isolated SAM 3D Objects repo, `pipeline.yaml`, and Python 3.11 interpreter. |
+| `SAM3D_PERSISTENT_WORKER` | `1` | Keep SAM 3D worker daemon warm across reconstructions (`0` spawns a fresh subprocess each time). |
+| `SAM3D_WORKER_OFFLOAD_IDLE` / `SAM3D_WORKER_IDLE_TIMEOUT_S` | `1` / `600` | Automatically offloads SAM 3D weights to CPU when idle and terminates worker after timeout. |
+| `SAM3D_STAGE1_STEPS` / `SAM3D_STAGE2_STEPS` | Pipeline default | Override SAM 3D diffusion sampling steps for faster prototyping vs higher detail. |
+| `PP_GPU_TESTS` | unset | Set `1` to enable opt-in GPU, online GPU, and RealSense hardware pytest suites. |
 
-> **Multi-object output note (`run_offline_multi.py`):** Each testcase folder receives `ob_in_cam/`, `pose.npy`, and `bbox_2d.txt`. Combined `pose_visualization/*.png` overlays are written **only** under the **first** testcase's output folder, and `mask_visualization/` / `bbox_visualization/` are not generated.
+### Common Debugging Recipes
 
-### BOP Evaluation Mode (`results/<dataset>_<scene>/`)
-
-| Artifact | Format & Content |
-|---|---|
-| `obj_<id>[_<inst>]/` | Per-object `ob_in_cam/<im_id>.txt`, `pose.npy`, and `bbox_2d.txt` (extra suffix `_<inst>` for repeated object IDs) |
-| `pose_visualization/<im_id>.png` | Combined multi-object 3D bounding box + axis overlay |
-| `frame_ids.txt` | BOP `im_id` corresponding to each row of `pose.npy` |
-| `bop_results.csv` | Official BOP CSV (`scene_id,im_id,obj_id,score,R,t,time` with `t` in mm) |
-| `eval.json` | Per-frame and summary symmetry-aware translation error (mm), rotation error (deg), `ADD`, `ADD-S` (mm), and `acc_add_s_0.1d` |
-| `pose_vis.mp4`, `run.log` | Demo visualization video (`640×480@30fps` via `eval_bop_all.py --render_video`) and per-scene execution log |
-
-### Multi-Scene BOP Batch Summary (`results/<prefix>summary/`, default `results/ycbv_test_all_summary/`)
-
-| Artifact | Format & Content |
-|---|---|
-| `eval_summary.json` | Aggregated `overall`, per-`scenes`, and `per_object` metrics across all evaluated scenes |
-| `bop_results.csv` | Merged official BOP CSV across all scenes |
-
-> **Late-appearing BOP note (`run_bop_multi.py`):** Instances absent from frame 0 have `NaN` rows in `pose.npy` (and `-1 -1 0 0` in `bbox_2d.txt`, with `ob_in_cam/` and `bop_results.csv` entries omitted) prior to their first appearance.
-
----
-
-## How It Works
-
-### 1. First-Frame Segmentation (`cnosv2/` & `src/online/cnos_service.py`)
-Offline scripts keep `cnosv2/` decoupled by default (only lazily loaded when re-detection or online mode is used). When used offline:
-- `render_pipeline.sh` renders CAD templates via `pyrender` (`EGL`, `obj_poses_level0.npy`, radius `0.4 m`, auto `0.001` mm-to-m scaling when mesh diameter `> 10.0` for non-hot3d objects).
-- `inference_pipeline.sh` runs `inference_custom.py` with `--stability_score_thresh 0.8`: SAM 2.1 (`sam2.1_hiera_l`, width resized to `640px`) extracts mask proposals, DINOv3 (`dinov3_vitl16` `x_norm_clstoken` on `CropResizePad(224)`) scores proposals by **Top-5 template cosine similarity**, filters `scores > 0.5`, and saves `masks/000000.png`.
-
-### 2. Frame-0 Registration & Tracker Initialization (`src/`)
-- **3D Registration**: Runners invoke `configure_determinism(seed)` before dataset, predictor, and Cutie initialization, and `FoundationPose/Utils.py` uses a local seeded `compute_mesh_diameter(..., seed=0)` plus `set_seed(0)` (`torch.use_deterministic_algorithms(True)`). `FoundationPose.register()` erodes and bilateral-filters depth (`radius=2`), generates `252` initial hypotheses (`min_n_views=40` yields `42` subdivision-1 icosphere views × `6` `60°` in-plane rolls, clustered via `mycpp.cluster_poses`), seeds translation at the 2D mask center's median valid depth, runs `PoseRefinePredictor` (`--est_refine_iter 10`), and ranks candidates with `ScorePredictor`.
-- **2D Tracker**: `Cutie.initialize()` loads `cutie-base-mega.pth` directly with `max_internal_size=-1` and background threshold `cutie_seg_threshold=0.1` (merging multi-object masks into labels `1..K`).
-- **Coordinate Frame Contract**: Internally, `FoundationPose.pose_last` and `KalmanFilter6D` operate in the **centered mesh frame** (mesh vertices shifted by `(min_xyz + max_xyz) / 2`). Outputs returned to callers and saved to disk are transformed to the **original mesh frame** via `pose_centered @ get_tf_to_centered_mesh()`.
-
-### 3. Per-Frame Tracking Loop & 12-D Error-State Kalman Filter
-For each frame `t >= 1`:
-1. **`KF.predict()` (`src/utils/kalman_filter_6d.py`)**: Advances the 12-D nominal state `[t, log(R), v_t, w]` (`dt = 1.0`). Translation uses constant velocity (`vel_alpha_t = 1.0`), whereas rotation uses a random walk (`vel_alpha_rot = 0.0`) with left-perturbation `SO(3)` error covariance. When `continuous_axes` is non-empty, `KalmanFilter6D` projects body-frame symmetry subspaces into the camera frame (`P_par = R @ P_par_obj @ R.T`) with tight process std (`0.3°`) and high measurement std (`max(15°, 10 * kf_scale * meas_std_rot)`) to suppress spin-axis jitter while keeping orthogonal tilt responsive; `ObjectTrack.track()` syncs `est.pose_last` and returns the KF-filtered pose.
-2. **2D Mask & Box Extraction**:
-   - Single-object (`run_offline.py` &rarr; `Cutie.track_with_mask()`): applies a **`5×5` morphological erosion** (`erosion_size=5, iterations=1`, falling back to raw foreground if eroded empty) to trim boundary bleed before computing `[x, y, w, h]`, and retains the foreground binary mask for 2D-3D consistency checks.
-   - Multi-object & BOP (`run_offline_multi.py`, `run_bop_multi.py`): calls `mask_to_bbox()` (`cv2.boundingRect`) **without** morphological erosion (or skips Cutie when `--mask_source gt`).
-3. **`KF.update_from_xy()`**: When the 2D box is valid (not `[-1, -1, 0, 0]`), back-projects the box center `(u, v)` at the predicted depth `tz` with noise `xy_std = 0.02 * max(|tz|, 1e-2)`.
-4. **`FoundationPose.track_one()`**: Seeded directly from the updated KF mean (`est.pose_last`), runs depth erosion/bilateral filtering and `PoseRefinePredictor` (`--track_refine_iter 3`). Without continuous symmetry axes, the saved pose is the refiner output; with `continuous_axes`, `ObjectTrack.track()` returns the KF-filtered pose.
-5. **`KF.update()`**: Performs a full 6-D Joseph-form `SO(3)` measurement update (`--kf_scale 0.05` scales `meas_std_t=0.06 m` and `meas_std_rot=10.0°` down to `~3 mm` / `0.5°`).
-
-### 4. Failure, Occlusion & Large-Jump Recovery (`src/multi_tracker.py`, `src/redetector.py`, `src/VOT.py`)
-- **Invalid-Input Fast-Exit**: If `bbox_2d` is `[-1, -1, 0, 0]`, `obj_mask` is empty, or fewer than `4` valid depth pixels fall inside `obj_mask`, `ObjectTrack.track()` skips `track_one()`, restores `pose_last_valid`, zeros the 6-D velocity/angular-velocity components (`kf_mean[6:12] = 0.0`), clamps covariance (`max_var = [0.25]*3 + [1.0]*3 + [0.05]*3 + [0.25]*3`), emits `NaN` in `pose.npy`, and logs a warning once at `LOST_WARN_FRAMES = 30`.
-- **2D-3D Consistency & Large-Jump Gating**: When `obj_mask` is available, `ObjectTrack.track()` checks pre-refinement depth/projected-bbox consistency and post-refinement depth, projected bbox, and CUDA `nvdiffrast` silhouette IoU / rendered depth; on severe mismatch, large jump, or post-loss recovery, it invokes `ObjectTrack.reregister()` and arbitrates via `ScorePredictor` + geometric consistency (preserving `KalmanFilter6D` `continuous_axes` across resets).
-- **Lazy 2D Re-detection & Isolated Multi-Object Reset**: Prolonged tracking loss, out-of-view re-entry, or late-appearing frame-0-absent BOP instances trigger on-demand `CnosReDetector` (`src/redetector.py` — in-memory `pyrender` templates + SAM 2.1 + DINOv3, throttled to every 5 frames after 10 consecutive misses), followed by `Cutie.reinitialize_object(frame, obj_id, mask)` (`delete_objects([obj_id])` + single-object `step`) so sibling tracked objects remain undisturbed.
-
-### 5. Online Real-Time Pipeline (`src/online/`, `src/run_online.py`)
-- **Decoupled Two-Thread Execution**: `FrameSource` (`RealSenseSource` with metric `depth_scale`, or `OfflineReplaySource`) runs on a dedicated capture thread updating a single-slot latest-frame buffer so live preview stays smooth with zero queue lag; a single GPU/EGL worker thread serializes all CNOS, `pyrender`, Cutie, and FoundationPose work to avoid CUDA/Hydra/nvdiffrast thread contention.
-- **Global Singleton Model Pool**: `TrackingModelPool` (`ScorePredictor`, `PoseRefinePredictor`, `RasterizeCudaContext`, `Cutie`) and `CNOSService` (SAM 2.1 + DINOv3) are loaded once per process. Switching objects only loads the new mesh and cached/computed template descriptors; restarting tracking resets Cutie memory in milliseconds via `Cutie.reset()`.
-- **In-Memory Segmentation & Caching**: `CNOSService` isolates the `cnosv2` `src.*` namespace, renders 42-view templates into `cache/templates/<name>/` with mesh/camera/parameter fingerprinting (`meta.json` + `ref_feats.pt`), applies RGBA alpha premultiplication + ImageNet normalization, and segments live RGB frames purely in memory without temporary disk round-trips.
-- **Shared Tracking Core**: Reuses `ObjectTrack` and `Cutie` directly, inheriting the `SO(3)` error-state Kalman filter, Joseph covariance update, and occlusion recovery.
+1. **Camera-Free Online Debugging**: Always reproduce online issues first with `PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/<seq> --object <name> --start_paused` and use **`Step`** to inspect single-frame masks, 3D alignment, and telemetry without live sensor variance.
+2. **Headless OpenGL / Qt Crashes**: Export `PYOPENGL_PLATFORM=egl` (and `QT_QPA_PLATFORM=offscreen` when no X11 display is attached). Note that `run_online.py` automatically detects EGL availability; if GUI exits mid-first-frame `torch.compile` warmup, `backend.stop()` waits up to `15.0 s` for clean CUDA teardown.
+3. **3D Reconstruction Preview Blank or Clipped**: Verify `mesh` is non-empty and in **meters** (meshes `> 2.0 m` trigger unit warning; `> 10.0 m` auto-scale mm→m in CNOS). In `preview3d.py`, clicking **Reset View** auto-fits camera distance to mesh bounding sphere.
+4. **Slow First Frame / Cold Start**: The first CNOSv2 segmentation (~5 s) and first Cutie tracking frame (~6 s) perform one-time Triton/TorchInductor compilation (cached on disk in `TORCHINDUCTOR_CACHE_DIR`). Pass `--no-compile` or `PP_TORCH_COMPILE=0` for instant cold start when debugging single frames.
+5. **SAM 3D OOM on 24 GB GPU**: `src/vram_manager.py` automatically offloads SAM 2.1, DINOv3, Cutie, FoundationPose, and clears LoFTR GPU cache (`clear_loftr_cache()`) before invoking the `sam3d` daemon. If another process occupies GPU memory, set `SAM3D_PERSISTENT_WORKER=0` to release daemon VRAM immediately after each reconstruction.
+6. **Glossy / Reflective Objects Jumping to Background**: Check auxiliary viewport **`Depth Colormap (m)`**—if the object surface turns black (`depth == 0`) due to IR specular reflection, the built-in **IR depth-dropout guard** (`depth_valid_ratio < 0.15`) suppresses spurious `reregister` teleports as long as 2D silhouette stays aligned. For severe sensor noise, toggle `--no-depth-filters` vs `--enable-depth-filters` (disparity-domain spatial filter, on by default).
+7. **CNOS False Detections or Missing Objects**: Lower `--conf_threshold` (default `0.45`) or `--stability_score_thresh` (default `0.82`), ensure `assets/objects/<name>/mesh/` uses **meters**, or check `Force Re-Render` in GUI to rebuild `cache/templates/<name>/`.
+8. **Verifying Cross-Run Determinism**: Use `--seed 0` (offline/BOP) or `--deterministic --seed 0` (online). Note that `--deterministic` intentionally disables `torch.compile`, CUDA Graphs, and `cudnn.benchmark`.
 
 ---
 
 ## Tests
 
+All **559 tests** pass after Phase 3 + full-repo Code Review:
+
 ```bash
-# CPU unit tests (Kalman filter, pose utils, BOP utils, online backend/GUI, regression checks):
-python -m pytest -q -p no:cacheprovider tests/ --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py
+# 1. Core CPU unit & offline regression suite (420 passed, 74 GPU-gated skipped):
+QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
+    --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
+    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client tests/
 
-# Full test suite including offline & online GPU + RealSense tests:
-PP_GPU_TESTS=1 python -m pytest -q -p no:cacheprovider tests/
+# 2. Online client E2E suite, Tier 1–4 (94/94 passed):
+QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client/
+
+# 3. GPU, determinism, physical RealSense D435 hardware & Phase 2/3 suite (45/45 passed):
+PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
+    tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
+    tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py
 ```
-
-- **Milestone unit & regression suites**: `tests/test_determinism.py` (cross-run determinism & seeded `compute_mesh_diameter`), `tests/test_symmetry_offline.py` (`offline/<name>/symmetry.json` schema/units & spin-axis jitter suppression), `tests/test_redetection_recovery.py` (`Cutie` mask/reinit, 2D-3D gating, `reregister()`, lazy `CnosReDetector`), `tests/test_cnos_bop_zero_gt.py` (zero-GT `BopScene(load_gt=False)` isolation, `--mask_source cnos` inference without GT files, and `eval_bop_all` aggregation), `tests/test_tier5_adversarial.py` (white-box adversarial & edge-case regressions), and `tests/test_e2e_requirements.py` (4-tier opaque-box E2E suite covering R1–R5).
-- **Offline GPU smoke (`tests/test_gpu_smoke.py`)**: Builds an isolated temporary sandbox, runs 6 frames of single- and multi-object tracking without modifying `results/`, and exercises 4 keyframes of `run_bop_multi.py` (`--mask_source cutie` and `gt`) if `datasets/ycbv/test/000048` is present.
-- **Online CPU / Offscreen GUI (`tests/test_online_cpu.py`)**: Covers `assets/objects/` discovery & fingerprinting, `OfflineReplaySource` metric depth & pause/step semantics, CNOS filtering guards & namespace isolation, backend state machine / occlusion recovery / singleton reuse, and PySide6 offscreen GUI lifecycle (`QT_QPA_PLATFORM=offscreen`).
-- **Online GPU & RealSense (`tests/test_online_gpu.py`)**: End-to-end verification of 42-view rendering/caching + in-memory CNOS segmentation, full-stack online tracking + hot object switching, live Intel RealSense metric depth capture, and PySide6 + GPU coexistence.
 
 ---
 
-## Known Limitations
+## Current Known Issues & Limitations
 
-- **Re-detection & large-jump recovery boundaries**: Tracking loss (`NaN`, empty mask, or `< 4` valid depth pixels), out-of-view re-entry, and large inter-frame jumps are automatically recovered via 2D-3D consistency gating, `ObjectTrack.reregister()`, lazy `CnosReDetector` (`src/redetector.py`), and isolated `Cutie.reinitialize_object()`. Re-detection requires `cnosv2` SAM 2.1 + DINOv3 weights (gracefully returns `{}` and emits `NaN` if checkpoints are missing), is throttled to every 5 frames after 10 consecutive misses, requires `>= 4` valid depth pixels inside the mask, and may not trigger jump re-registration on pure in-plane rotations whose 2D bbox/silhouette and depth barely change.
-- **Depth & plausibility bounds**: Depth and CAD meshes must be metric (`m`), frames with `< 4` valid depth pixels inside the mask emit `NaN`, and poses outside `0.05 < tz < 10.0` m are rejected as implausible.
-- **Symmetry ambiguity & jitter suppression**: Both `offline/` (`symmetry.json` or `--symmetry_file` / `--symmetry_files`) and `run_bop_multi.py` (`models_info.json`) pass `symmetry_tfs` to `FoundationPose` and `continuous_axes` to `KalmanFilter6D` for anisotropic spin-axis jitter suppression (preserving backward-compatible behavior when omitted). Absolute spin angle around a continuous symmetry axis remains physically unobservable, `symmetries_continuous` defaults to `5°` discretization, and discrete symmetries rely on `FoundationPose` scorer disambiguation.
-- **Hardware-scoped determinism**: `run_offline.py`, `run_offline_multi.py`, and `run_bop_multi.py` configure `configure_determinism(seed)` (`CUBLAS_WORKSPACE_CONFIG=:4096:8`, `torch.use_deterministic_algorithms(True, warn_only=False)`, `--seed` default `0`) and deterministic local-RNG `compute_mesh_diameter()` in `FoundationPose/Utils.py` (`FoundationPose.register()` internally calls `set_seed(0)`, and `CnosReDetector` uses `_run_with_det_fallback` `warn_only=True` around non-deterministic ops), yielding bit-wise repeatable poses across runs on a fixed GPU/CUDA/driver stack; cross-architecture floating-point differences may still occur.
-- **Multi-object & BOP constraints**: `run_offline_multi.py` requires identical `cam_K.txt` (`atol=1e-3`), `depth_scale.txt` (`atol=1e-9`), and frame counts across testcases, and writes `pose_visualization/` only under the first testcase. `run_bop_multi.py` dynamically registers late-appearing instances absent from frame 0 and recovers across large sparse keyframe jumps, while still treating sparse BOP keyframes as `dt = 1` steps in `KalmanFilter6D`.
+For the full Chinese engineering breakdown and roadmap, see [docs/GUIDE_ZH.md](docs/GUIDE_ZH.md#七现阶段已知问题与改进方向) and [docs/PROJECT_MEMORY.md](docs/PROJECT_MEMORY.md).
+
+1. **Cold-Start Warmup Latency**: First-time `torch.compile` warmup takes ~5 s (SAM 2.1 `image_encoder`) and ~6 s (Cutie `mask_decoder`) before reaching steady-state speed; the first SAM 3D reconstruction also loads the isolated Python 3.11 daemon (~15–20 s). Warm runs are fast (`<0.4 s` CNOS, `84 FPS` 1-obj median tracking).
+2. **Severe IR Depth Dropout & Transparent / Tiny Objects**: Depth-dependent registration and tracking require metric depth (`0.05 < tz < 10.0 m`) and at least `4` valid depth pixels inside the mask. While the IR depth-dropout guard (`<15%` valid depth) prevents background-leakage teleports on glossy surfaces during short dropouts, completely transparent/glass or mirror objects without valid depth over extended periods cannot maintain metric Z accuracy and emit `NaN`.
+3. **Weakly Textured & Near-Symmetric Objects**: Purely monochrome or near-symmetric objects viewed only from an ambiguous narrow edge at initial detection (e.g., `000059/obj_000009` on first appearance) may temporarily lock onto a 180°-flipped pose until more discriminative texture rotates into view and triggers the Flip Watchdog. Absolute spin angle around a continuous symmetry axis remains physically unobservable (`5°` discretization in `FoundationPose`).
+4. **Model-Free 3D Reconstruction Trade-offs**:
+   - `sam3d_hybrid` 2.0 averages **~63 s** on RealSense 360° (and `70–118 s` on YCB-V) on RTX 3090—suitable for interactive onboarding, not real-time SLAM.
+   - Single-hemisphere / narrow-arc captures (`<145°` view span) rely heavily on the SAM 3D generative prior for unseen backsides; multi-view geometric refinement intentionally clamps non-360° scale adjustments to avoid distorting unseen faces.
+   - `sam3d` / `sam3d_hybrid` require gated HuggingFace weights (`facebook/sam-3d-objects`) and a separate Python 3.11 `sam3d` conda environment; without it, `auto` automatically falls back to `2dgs → tsdf_nvdiffrast`.
+5. **Multi-Object Scaling & Occlusion Throughput**: Tracking `1–3` objects runs at `39–84 FPS` median on RTX 3090, while `5+` heavily cluttered objects drop to `~16–24 FPS` due to per-object render-consistency and Cutie decoding overhead. When multiple objects are lost simultaneously online, CNOS re-detection executes sequentially per frame budget.
+6. **Offline / BOP & Licensing Constraints**:
+   - `run_offline_multi.py` requires matching `cam_K.txt` (`atol=1e-3`), `depth_scale.txt` (`atol=1e-9`), and frame counts across testcases, and writes `pose_visualization/` only under the first testcase.
+   - Sparse BOP keyframe splits treat inter-keyframe steps as `dt = 1` in `KalmanFilter6D`.
+   - Determinism is hardware/driver-scoped (bit-wise repeatable on a fixed GPU/CUDA stack; minor FP differences can appear across GPU architectures).
+   - **Licensing**: `FoundationPose` and `nvdiffrast` carry the **NVIDIA Source Code License (non-commercial)**; `DINOv3` and `SAM 3D Objects` have Meta gated licenses.
 
 ---
 
 ## License
 
-Pipeline code (`src/`, `tests/`, `docs/`) is released under the [MIT License](LICENSE). Vendored components and optional dependencies retain their upstream licenses:
+Pipeline code (`src/`, `tests/`, `scripts/`, `docs/`) is released under the [MIT License](LICENSE). Vendored components and optional dependencies retain their upstream licenses:
 
 | Component | License |
 |---|---|
 | **FoundationPose** (`nvdiffrast`) | NVIDIA Source Code License — **non-commercial** (research & evaluation only) |
 | **Cutie** | MIT |
-| **CNOS (`cnosv2/`)** | MIT (used for optional frame-0 preprocessing & lazy `CnosReDetector`) |
-| **SAM 2 / SAM 2.1** | Apache 2.0 (optional `cc_torch` postprocessing BSD-3-Clause, disabled by default) |
-| **DINOv3** | DINOv3 License (Meta Platforms); gated weights, §1(b)(ii) requires research publication acknowledgement |
-| **PySide6** *(optional online GUI)* | LGPL-3.0 (`src/run_online.py` only) |
-
-Because FoundationPose (and `nvdiffrast`) is licensed non-commercially, the combined pipeline is restricted to non-commercial use unless FoundationPose is replaced.
+| **CNOS (`cnosv2/`)** | MIT |
+| **SAM 2 / SAM 2.1** | Apache 2.0 |
+| **DINOv3** | DINOv3 License (Meta Platforms; gated weights) |
+| **SAM 3D Objects** *(optional isolated worker)* | SAM License (Meta Platforms; gated weights) |
+| **gsplat** *(2DGS)* / **kornia** *(LoFTR)* / **Open3D** / **xatlas** / **pyzmq** | Apache 2.0 / MIT / BSD |
+| **PySide6** *(optional online GUI)* | LGPL-3.0 |
 
 ## Acknowledgements
 
 Built upon
-[CNOS](https://github.com/nv-nguyen/cnos),
 [FoundationPose](https://github.com/NVlabs/FoundationPose),
 [FoundationPose++](https://github.com/teal024/FoundationPose-plus-plus),
+[CNOS](https://github.com/nv-nguyen/cnos),
 [SAM 2 / SAM 2.1](https://github.com/facebookresearch/sam2),
+[SAM 3D Objects](https://github.com/facebookresearch/sam-3d-objects),
 [DINOv3](https://github.com/facebookresearch/dinov3),
-[Cutie](https://github.com/hkchengrex/Cutie), and the
-[BOP Toolkit](https://github.com/thodan/bop_toolkit) format specification (`models_info.json` / `symmetry.json` schema and `ADD` / `ADD-S` metrics).
+[Cutie](https://github.com/hkchengrex/Cutie),
+[gsplat](https://github.com/nerfstudio-project/gsplat),
+[Kornia](https://github.com/kornia/kornia), and the
+[BOP Toolkit](https://github.com/thodan/bop_toolkit) format specification.

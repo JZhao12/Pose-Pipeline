@@ -6,6 +6,7 @@
 import glob
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -15,6 +16,23 @@ import trimesh
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_OBJECTS_DIR = os.path.join(REPO_ROOT, "assets", "objects")
 DEFAULT_CACHE_DIR = os.path.join(REPO_ROOT, "cache", "templates")
+
+_VALID_OBJECT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def validate_object_name(name: str) -> str:
+    """校验物体名称，防止路径穿越、空白、分隔符或隐藏目录。"""
+    if not isinstance(name, str):
+        raise ValueError("物体名称必须为字符串。")
+    if not name or name != name.strip():
+        raise ValueError(f"物体名称不能为空或包含前后空白：{name!r}")
+    if name in (".", "..") or name.startswith(".") or ".." in name:
+        raise ValueError(f"物体名称不合法（不能以 '.' 开头或包含 '..'）：{name!r}")
+    if not _VALID_OBJECT_NAME_RE.match(name):
+        raise ValueError(
+            f"物体名称仅允许字母、数字、下划线、连字符与点号 ([A-Za-z0-9_.-]+)：{name!r}"
+        )
+    return name
 
 
 @dataclass(frozen=True)
@@ -75,14 +93,41 @@ def discover_objects(objects_dir: str = DEFAULT_OBJECTS_DIR) -> Dict[str, Object
     return objects
 
 
+def find_symmetry_in_dir(obj_dir: str) -> Optional[str]:
+    """查找物体目录下的 symmetry.json（用于在线模式对称性加载），找不到返回 None。"""
+    if not obj_dir or not os.path.isdir(obj_dir):
+        return None
+    for cand in (
+        os.path.join(obj_dir, "symmetry.json"),
+        os.path.join(obj_dir, "mesh", "symmetry.json"),
+    ):
+        if os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return None
+
+
 def mesh_fingerprint(mesh_path: str) -> Dict[str, Any]:
-    """返回 mesh 文件的轻量指纹，用于模板/特征缓存失效校验。"""
+    """返回 mesh 及同目录材质/贴图文件（.mtl/.png/.jpg/.jpeg）的组合指纹，避免贴图更新命中陈旧缓存。"""
     abs_path = os.path.abspath(mesh_path)
     st = os.stat(abs_path)
+    mesh_dir = os.path.dirname(abs_path)
+    aux_files = []
+    if os.path.isdir(mesh_dir):
+        for fname in sorted(os.listdir(mesh_dir)):
+            low = fname.lower()
+            if low.endswith((".mtl", ".png", ".jpg", ".jpeg", ".bmp", ".webp")):
+                fpath = os.path.join(mesh_dir, fname)
+                if os.path.isfile(fpath) and os.path.abspath(fpath) != abs_path:
+                    try:
+                        fst = os.stat(fpath)
+                        aux_files.append((fname, int(fst.st_size), int(fst.st_mtime_ns)))
+                    except OSError:
+                        pass
     return {
         "path": abs_path,
         "size": int(st.st_size),
         "mtime_ns": int(st.st_mtime_ns),
+        "aux": aux_files,
     }
 
 

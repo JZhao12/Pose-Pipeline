@@ -12,7 +12,8 @@ model:
 token_name: x_norm_clstoken
 descriptor_width_size: ${model.descriptor_width_size}
 image_size: 224
-chunk_size: 16
+chunk_size: 64
 
 patch_size: 16
+use_amp: true
 

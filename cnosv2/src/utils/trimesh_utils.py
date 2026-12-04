@@ -25,6 +25,15 @@ def get_obj_diameter(mesh_path):
 
 def as_mesh(scene_or_mesh):
     if isinstance(scene_or_mesh, trimesh.Scene):
+        if len(scene_or_mesh.geometry) == 0:
+            return trimesh.Trimesh()
+        # 保留多材质 Scene 的 UV、贴图、顶点色与节点变换（原实现直接取 vertices/faces 会剥离全部纹理）
+        try:
+            dumped = scene_or_mesh.dump(concatenate=True)
+            if isinstance(dumped, trimesh.Trimesh) and len(dumped.vertices) > 0:
+                return dumped
+        except Exception:
+            pass
         result = trimesh.util.concatenate(
             [
                 trimesh.Trimesh(vertices=m.vertices, faces=m.faces)

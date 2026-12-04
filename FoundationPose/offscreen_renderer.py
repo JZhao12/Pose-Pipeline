@@ -9,19 +9,17 @@
 
 import os,sys,time,socket
 code_path = os.path.dirname(os.path.realpath(__file__))
-sys.path.append(code_path)
+if code_path not in sys.path:
+  sys.path.append(code_path)
+if sys.platform.startswith("linux") and not os.environ.get("PYOPENGL_PLATFORM") and not os.environ.get("DISPLAY"):
+  os.environ["PYOPENGL_PLATFORM"] = "egl"
 import open3d as o3d
 import numpy as np
 from PIL import Image
 import cv2,imageio
-import time
 import trimesh
 import pyrender
 from transformations import *
-import numpy as np
-from PIL import Image
-import cv2
-import time
 import argparse,pickle
 from Utils import *
 
@@ -71,6 +69,13 @@ class ModelRendererOffscreen:
     if getattr(self, 'r', None) is not None:
       self.r.delete()
       self.r = None
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, exc_type, exc_val, exc_tb):
+    self.close()
+    return False
 
 
   def render(self,mesh=None,ob_in_cvcam=None, get_normal=False):

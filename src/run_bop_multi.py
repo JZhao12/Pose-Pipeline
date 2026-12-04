@@ -9,15 +9,24 @@
 BOP 测试集的帧是非连续关键帧（im_id 有跳变），这里把相邻两个关键帧当作滤波的一步（dt = 1）。
 """
 import argparse
+from concurrent.futures import Future, ThreadPoolExecutor
+import inspect
 import json
 import logging
 import os
-os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import sys
+import time
+if "torch" not in sys.modules or not (
+    hasattr(sys.modules["torch"], "cuda") and sys.modules["torch"].cuda.is_initialized()
+):
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 from typing import Any
 
 src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_src_dir = os.path.dirname(os.path.abspath(__file__))
 foundationpose_path = os.path.join(src_path, "FoundationPose")
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 if src_path not in sys.path:
     sys.path.append(src_path)
 if foundationpose_path not in sys.path:
@@ -26,8 +35,14 @@ if foundationpose_path not in sys.path:
 import cv2
 import imageio.v2 as imageio
 import numpy as np
+from scipy.spatial import cKDTree
 import torch
 
+from utils.offline_io import (
+    AsyncWriter as _AsyncWriter,
+    detect_shared_depth_helper as _detect_shared_depth_helper,
+    write_rgb_png as _write_rgb_png,
+)
 from utils.pose_utils import (
     LOST_BBOX, is_valid_bbox, mask_to_bbox, read_depth_m, normalize_binary_mask, validate_tracking_params, configure_determinism,
 )
@@ -37,11 +52,34 @@ from utils.bop_utils import (
     sample_model_points, write_bop_csv,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr   # noqa: E402
-from multi_tracker import ObjectTrack, OBJECT_COLORS                              # noqa: E402
+from config import DEFAULT_EST_REFINE_ITER, DEFAULT_TRACK_REFINE_ITER             # noqa: E402
+from multi_tracker import ObjectTrack, OBJECT_COLORS, track_objects_batch         # noqa: E402
+
+
+def _call_redetector_detect(redet, color, lost_ids, meshes_by_id, cam_K, exclude_mask=None, all_obj_ids=None):
+    kw = {"cam_K": cam_K}
+    try:
+        sig = inspect.signature(redet.detect)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if exclude_mask is not None and ("exclude_mask" in sig.parameters or has_varkw):
+            kw["exclude_mask"] = exclude_mask
+        if all_obj_ids is not None and ("all_obj_ids" in sig.parameters or has_varkw):
+            kw["all_obj_ids"] = all_obj_ids
+    except (TypeError, ValueError):
+        pass
+    return redet.detect(color, lost_ids, meshes_by_id, **kw)
 
 
 def _read_rgb(path):
-    """读 RGB 图并兼容灰度图（H×W → H×W×3）与 RGBA（丢弃 Alpha）。"""
+    """读 RGB 图并兼容灰度图（H×W → H×W×3）与 RGBA（丢弃 Alpha）。优先使用 OpenCV 解码。"""
+    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if img is not None:
+        if img.ndim == 2:
+            return np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_GRAY2RGB))
+        if img.shape[2] == 3:
+            return np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+        if img.shape[2] == 4:
+            return np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGRA2RGB))
     img = imageio.imread(path)
     if img.ndim == 2:
         img = np.repeat(img[..., None], 3, axis=2)
@@ -141,6 +179,8 @@ def pose_track(
     if max_frames and max_frames > 0:
         frame_ids = frame_ids[:max_frames]
     total_frames = len(frame_ids)
+    if total_frames == 0:
+        raise RuntimeError(f"场景 {scene_name} 没有可用帧（检查数据集目录与 --max_frames 参数）")
 
     models_dir = os.path.join(dataset_root, "models")
     eval_models_dir = os.path.join(dataset_root, "models_eval")
@@ -206,8 +246,9 @@ def pose_track(
         tracker_2D = Cutie()
 
     os.makedirs(os.path.join(results_dir, "pose_visualization"), exist_ok=True)
-    tracks, sym_tfs_list, eval_pts, diameters, symmetric_flags = [], [], [], [], []
+    tracks, sym_tfs_list, eval_pts, eval_trees, diameters, symmetric_flags = [], [], [], [], [], []
     meshes_by_id = {}
+    same_eval_dir = os.path.abspath(eval_models_dir) == os.path.abspath(models_dir)
     for k, (inst, name) in enumerate(zip(instances, names)):
         info = models_info.get(str(inst.obj_id), {})
         mesh = load_bop_mesh(models_dir, inst.obj_id)
@@ -223,11 +264,15 @@ def pose_track(
             continuous_axes=cont_axes if len(cont_axes) > 0 else None,
         ))
         sym_tfs_list.append(sym_tfs)
-        eval_mesh = load_bop_mesh(eval_models_dir, inst.obj_id, max_tex_size=None)
-        eval_pts.append(sample_model_points(eval_mesh))
+        eval_mesh = mesh if same_eval_dir else load_bop_mesh(eval_models_dir, inst.obj_id, max_tex_size=None)
+        pts_k = sample_model_points(eval_mesh)
+        eval_pts.append(pts_k)
+        eval_trees.append(cKDTree(pts_k))
         diameters.append(float(info["diameter"]) * 1e-3 if "diameter" in info else None)
         symmetric_flags.append(is_symmetric(info))
         logging.info(f"{name}: 顶点 {len(mesh.vertices)}，对称变换 {len(sym_tfs)} 个，直径 {diameters[-1]} m")
+
+    prep_depth_fn, prep_depth_dev = _detect_shared_depth_helper(tracks)
 
     n_obj = len(tracks)
     pose_seqs = [np.full((total_frames, 4, 4), np.nan) for _ in range(n_obj)]
@@ -252,13 +297,40 @@ def pose_track(
             redetector_inst = _redetector.CnosReDetector()
         return redetector_inst
 
-    # 4. 逐帧
+    def _load_frame(idx: int):
+        fid_i = frame_ids[idx]
+        c = _read_rgb(scene.rgb_path(fid_i))
+        d = read_depth_m(scene.depth_path(fid_i), scene.depth_scale_m(fid_i))   # 米
+        return c, d
+
+    def _eval_one(k_idx: int, frame_idx: int, pose_mat: np.ndarray, T_gt_mat: np.ndarray) -> None:
+        t_e, r_e = pose_errors(pose_mat, T_gt_mat, sym_tfs_list[k_idx])
+        t_errs[k_idx][frame_idx] = t_e * 1000.0
+        r_errs[k_idx][frame_idx] = float(np.rad2deg(r_e))
+        add_errs[k_idx][frame_idx] = add_error(pose_mat, T_gt_mat, eval_pts[k_idx]) * 1000.0
+        adds_errs[k_idx][frame_idx] = adds_error(
+            pose_mat, T_gt_mat, eval_pts[k_idx], pts_tree=eval_trees[k_idx]
+        ) * 1000.0
+
+    # 4. 逐帧（1 帧后台预读 + 多物体共享预处理深度 + 有界异步写盘 + 后台评测）
+    async_writer = _AsyncWriter(max_workers=3, max_pending=16)
+    prefetch_pool: ThreadPoolExecutor | None = None
+    eval_pool: ThreadPoolExecutor | None = None
+    eval_futures: list[Future] = []
+    loop_failed = False
     try:
+        prefetch_pool = ThreadPoolExecutor(max_workers=1)
+        eval_pool = ThreadPoolExecutor(max_workers=2) if mask_source != "cnos" else None
+        next_frame_fut = prefetch_pool.submit(_load_frame, 0) if total_frames > 0 else None
         for i, fid in enumerate(frame_ids):
             frame_str = f"{fid:06d}"
             K = scene.cam_K(fid)
-            color = _read_rgb(scene.rgb_path(fid))
-            depth = read_depth_m(scene.depth_path(fid), scene.depth_scale_m(fid))   # 米
+            color, depth = next_frame_fut.result()
+            if i + 1 < total_frames:
+                next_frame_fut = prefetch_pool.submit(_load_frame, i + 1)
+            else:
+                next_frame_fut = None
+            frame_t0 = time.perf_counter()
             vis_color = color.copy()
 
             # 本帧每个实例的真值（cnos 推理阶段严禁读取 scene_gt.json，仅在推理后评测）
@@ -303,9 +375,14 @@ def pose_track(
                 )
 
             # --- 3D 估计 ---
+            shared_depth_xyz = None
             poses_frame = [None] * n_obj
-            bboxes_frame = [list(LOST_BBOX)] * n_obj
+            bboxes_frame = [list(LOST_BBOX) for _ in range(n_obj)]
+            obj_masks_frame = []
             lost_ids = []
+            batch_track_indices = []
+            prev_fails = [int(getattr(tr, "fail_count", 0)) for tr in tracks]
+
             for k, tr in enumerate(tracks):
                 gt_inst = matched[k]
                 if gt_inst is not None:
@@ -313,43 +390,99 @@ def pose_track(
 
                 obj_id = k + 1
                 obj_mask = label == obj_id
+                obj_masks_frame.append(obj_mask)
                 bbox_2d = mask_to_bbox(obj_mask)
                 bboxes_frame[k] = bbox_2d
 
-                pose = None
-                if i == 0 or mask_source == "gt":
-                    if not registered[k]:
-                        if np.any(obj_mask):
-                            try:
-                                pose = tr.register(color, depth, K, obj_mask, est_refine_iter)
-                                registered[k] = True
-                            except RuntimeError as e:
-                                logging.warning(f"frame {frame_str} {names[k]} register 失败，保持未注册：{e}")
-                                pose = None
-                    else:
-                        pose = tr.track(
-                            color, depth, K, bbox_2d, track_refine_iter, frame_str,
-                            obj_mask=obj_mask, est_refine_iter=est_refine_iter,
+                if (i == 0 or mask_source in ("gt", "cutie")) and not registered[k]:
+                    if np.any(obj_mask):
+                        try:
+                            poses_frame[k] = tr.register(color, depth, K, obj_mask, est_refine_iter)
+                            registered[k] = True
+                        except RuntimeError as e:
+                            logging.warning(f"frame {frame_str} {names[k]} register 失败，保持未注册：{e}")
+                            poses_frame[k] = None
+                elif registered[k]:
+                    batch_track_indices.append(k)
+
+            if batch_track_indices:
+                if prep_depth_fn is not None:
+                    shared_depth_xyz = prep_depth_fn(depth, K, device=prep_depth_dev)
+                b_tracks = [tracks[k] for k in batch_track_indices]
+                b_bboxes = [bboxes_frame[k] for k in batch_track_indices]
+                b_masks = [obj_masks_frame[k] for k in batch_track_indices]
+                b_poses = track_objects_batch(
+                    b_tracks, color, depth, K, b_bboxes, b_masks,
+                    track_refine_iter, frame_str,
+                    est_refine_iter=est_refine_iter,
+                    precomputed_depth_xyz=shared_depth_xyz,
+                )
+                corr_cutie_masks: dict[int, np.ndarray] = {}
+                for local_idx, k in enumerate(batch_track_indices):
+                    poses_frame[k] = b_poses[local_idx]
+                    # Phase 3: 3D->2D Cutie 抗漂移反哺（批量收集后统一刷新 Cutie，并同步更新同帧掩码）
+                    if (
+                        mask_source in ("cutie", "cnos")
+                        and tracker_2D is not None
+                        and poses_frame[k] is not None
+                        and obj_masks_frame[k] is not None
+                        and hasattr(tracks[k], "build_3d_corrected_mask")
+                    ):
+                        corr_m = tracks[k].build_3d_corrected_mask(
+                            poses_frame[k], K, depth, obj_masks_frame[k]
                         )
-                else:
-                    if registered[k]:
-                        pose = tr.track(
-                            color, depth, K, bbox_2d, track_refine_iter, frame_str,
-                            obj_mask=obj_mask, est_refine_iter=est_refine_iter,
-                        )
+                        if corr_m is not None:
+                            corr_cutie_masks[k + 1] = corr_m
+                            obj_masks_frame[k] = corr_m > 0
+                            bboxes_frame[k] = mask_to_bbox(obj_masks_frame[k])
+                if corr_cutie_masks:
+                    try:
+                        if callable(getattr(tracker_2D, "reinitialize_objects", None)):
+                            tracker_2D.reinitialize_objects(color, corr_cutie_masks)
+                        elif callable(getattr(tracker_2D, "reinitialize_object", None)):
+                            for oid_c, cm in corr_cutie_masks.items():
+                                tracker_2D.reinitialize_object(color, obj_id=oid_c, mask=cm)
+                    except torch.cuda.OutOfMemoryError:
+                        raise
+                    except Exception as exc_c:
+                        logging.debug(f"frame {frame_str}: 3D->2D Cutie 校正跳过：{exc_c}")
+
+            if i > 0 and mask_source in ("cutie", "cnos"):
+                for k, tr in enumerate(tracks):
+                    obj_id = k + 1
+                    pose = poses_frame[k]
                     if pose is not None:
                         miss_streaks[k] = 0
-                    elif (not registered[k]) or (not is_valid_bbox(bbox_2d)) or (not np.any(obj_mask)) or tr.fail_count >= 2:
-                        should_detect = (miss_streaks[k] < 10) or (miss_streaks[k] % 5 == 0)
+                    elif (not registered[k]) or (not is_valid_bbox(bboxes_frame[k])) or (not np.any(obj_masks_frame[k])) or tr.fail_count >= 2:
+                        should_detect = (miss_streaks[k] < 5) or (miss_streaks[k] % 5 == 0)
                         miss_streaks[k] += 1
-                        if should_detect:
+                        if should_detect and not (
+                            registered[k] and prev_fails[k] == 1 and tr.fail_count == 2 and np.any(obj_masks_frame[k])
+                        ):
                             lost_ids.append(obj_id)
 
-                poses_frame[k] = pose
-
-            # --- Cutie / CNOS 模式下选择性批量重检测 / 首现注册 ---
+            # --- Cutie / CNOS 模式下选择性批量重检测 / 首现注册（仅屏蔽活跃物体 3D 投影框内区域，防 Cutie 外泄永久屏蔽邻物） ---
             if i > 0 and mask_source in ("cutie", "cnos") and lost_ids:
-                det_masks = _get_redetector().detect(color, lost_ids, meshes_by_id, cam_K=K)
+                H_img, W_img = color.shape[:2]
+                active_union = np.zeros((H_img, W_img), dtype=bool)
+                for k, pose in enumerate(poses_frame):
+                    if pose is not None and np.any(obj_masks_frame[k]):
+                        pb = tracks[k]._project_points_bbox(pose, K, H_img, W_img)
+                        if pb is not None:
+                            px1 = max(0, int(np.floor(pb[0])) - 2)
+                            py1 = max(0, int(np.floor(pb[1])) - 2)
+                            px2 = min(W_img, int(np.ceil(pb[0] + pb[2])) + 2)
+                            py2 = min(H_img, int(np.ceil(pb[1] + pb[3])) + 2)
+                            if px2 > px1 and py2 > py1:
+                                active_union[py1:py2, px1:px2] |= obj_masks_frame[k][py1:py2, px1:px2]
+                        else:
+                            active_union |= obj_masks_frame[k]
+                det_masks = _call_redetector_detect(
+                    _get_redetector(), color, lost_ids, meshes_by_id, K,
+                    exclude_mask=active_union if np.any(active_union) else None,
+                    all_obj_ids=list(range(1, n_obj + 1)),
+                )
+                rec_cutie_masks = {}
                 for obj_id in lost_ids:
                     det_mask = det_masks.get(obj_id)
                     if det_mask is not None and np.any(det_mask):
@@ -367,39 +500,53 @@ def pose_track(
                         else:
                             pose_rec = tracks[k].reregister(color, depth, K, det_bin, est_refine_iter)
                         if pose_rec is not None:
-                            if not tracker_2D_initialized:
-                                tracker_2D.initialize(color, init_info={"mask": det_bin.astype(np.uint8) * obj_id})
-                                tracker_2D_initialized = True
-                            else:
-                                tracker_2D.reinitialize_object(color, obj_id=obj_id, mask=det_bin)
+                            rec_cutie_masks[obj_id] = det_bin
                             poses_frame[k] = pose_rec
                             bboxes_frame[k] = mask_to_bbox(det_bin)
                             miss_streaks[k] = 0
+                if rec_cutie_masks:
+                    if not tracker_2D_initialized:
+                        init_lbl = np.zeros(color.shape[:2], dtype=np.uint8)
+                        for oid, db in rec_cutie_masks.items():
+                            init_lbl[db] = oid
+                        tracker_2D.initialize(color, init_info={"mask": init_lbl})
+                        tracker_2D_initialized = True
+                    elif callable(getattr(tracker_2D, "reinitialize_objects", None)):
+                        tracker_2D.reinitialize_objects(color, rec_cutie_masks)
+                    else:
+                        for oid, db in rec_cutie_masks.items():
+                            tracker_2D.reinitialize_object(color, obj_id=oid, mask=db)
 
-            # --- 保存与评测 ---
+            frame_elapsed_s = round(time.perf_counter() - frame_t0, 4)
+
+            # --- 保存与后台评测 ---
             for k, tr in enumerate(tracks):
                 bbox_seqs[k][i] = bboxes_frame[k]
                 pose = poses_frame[k]
                 if pose is None:
                     continue
-                pose_seqs[k][i] = pose
-                np.savetxt(os.path.join(results_dir, names[k], "ob_in_cam", f"{frame_str}.txt"), pose)
+                pose_arr = np.asarray(pose, dtype=np.float64).reshape(4, 4)
+                pose_seqs[k][i] = pose_arr
+                async_writer.submit(
+                    np.savetxt,
+                    os.path.join(results_dir, names[k], "ob_in_cam", f"{frame_str}.txt"),
+                    pose_arr,
+                )
                 bop_rows.append({
                     "scene_id": scene.scene_id, "im_id": fid, "obj_id": instances[k].obj_id,
-                    "score": 1.0, "R": pose[:3, :3], "t_m": pose[:3, 3], "time": -1,
+                    "score": 1.0, "R": pose_arr[:3, :3], "t_m": pose_arr[:3, 3], "time": frame_elapsed_s,
                 })
-                vis_color = tr.draw(K, vis_color, pose, color=OBJECT_COLORS[k % len(OBJECT_COLORS)], label=names[k])
+                vis_color = tr.draw(K, vis_color, pose_arr, color=OBJECT_COLORS[k % len(OBJECT_COLORS)], label=names[k])
 
                 gt_inst = matched[k]
-                if gt_inst is not None:
-                    T_gt = gt_inst.pose()
-                    t_e, r_e = pose_errors(pose, T_gt, sym_tfs_list[k])
-                    t_errs[k][i] = t_e * 1000.0
-                    r_errs[k][i] = float(np.rad2deg(r_e))
-                    add_errs[k][i] = add_error(pose, T_gt, eval_pts[k]) * 1000.0
-                    adds_errs[k][i] = adds_error(pose, T_gt, eval_pts[k]) * 1000.0
+                if gt_inst is not None and eval_pool is not None:
+                    eval_futures.append(eval_pool.submit(_eval_one, k, i, pose_arr, gt_inst.pose()))
 
-            imageio.imwrite(os.path.join(results_dir, "pose_visualization", f"{frame_str}.png"), vis_color)
+            async_writer.submit(
+                _write_rgb_png,
+                os.path.join(results_dir, "pose_visualization", f"{frame_str}.png"),
+                vis_color,
+            )
             processed_frames = i + 1
 
             if show_vis:
@@ -407,9 +554,43 @@ def pose_track(
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     logging.warning("用户按 q 中断，已按实际处理帧数截断输出")
                     break
+    except BaseException:
+        loop_failed = True
+        raise
     finally:
-        if show_vis:
-            cv2.destroyAllWindows()
+        cleanup_failed = loop_failed
+        try:
+            try:
+                if prefetch_pool is not None:
+                    prefetch_pool.shutdown(wait=True)
+            except BaseException:
+                cleanup_failed = True
+                raise
+            finally:
+                try:
+                    if show_vis:
+                        cv2.destroyAllWindows()
+                except BaseException:
+                    cleanup_failed = True
+                    raise
+                finally:
+                    if eval_pool is not None:
+                        eval_exc: BaseException | None = None
+                        try:
+                            if not cleanup_failed:
+                                for ef in eval_futures:
+                                    try:
+                                        ef.result()
+                                    except BaseException as exc:
+                                        if eval_exc is None:
+                                            eval_exc = exc
+                        finally:
+                            eval_pool.shutdown(wait=True)
+                        if eval_exc is not None:
+                            cleanup_failed = True
+                            raise eval_exc
+        finally:
+            async_writer.close(raise_on_error=not cleanup_failed)
 
     # 若提前中断，同步截断输出长度使 frame_ids.txt / eval.json / pose.npy 一致
     if processed_frames < total_frames:
@@ -449,12 +630,7 @@ def pose_track(
                     n_frames_gt[k] += 1
                     pose = pose_seqs[k][i]
                     if np.all(np.isfinite(pose)):
-                        T_gt = gt_inst.pose()
-                        t_e, r_e = pose_errors(pose, T_gt, sym_tfs_list[k])
-                        t_errs[k][i] = t_e * 1000.0
-                        r_errs[k][i] = float(np.rad2deg(r_e))
-                        add_errs[k][i] = add_error(pose, T_gt, eval_pts[k]) * 1000.0
-                        adds_errs[k][i] = adds_error(pose, T_gt, eval_pts[k]) * 1000.0
+                        _eval_one(k, i, pose, gt_inst.pose())
 
     # 5. 保存结果与评测
     objects_eval = {}
@@ -521,8 +697,8 @@ if __name__ == "__main__":
     parser.add_argument("--max_frames", type=int, default=0, help="只处理前 N 帧，0 为全部")
     parser.add_argument("--mask_source", type=str, default="cutie", choices=["cutie", "gt", "cnos"],
                         help="2D mask 来源：cutie（首帧 GT 初始化后 Cutie 追踪），gt（逐帧真值），cnos（全序列零 GT，CNOS 首帧初始化与重检测）")
-    parser.add_argument("--est_refine_iter", type=int, default=10)
-    parser.add_argument("--track_refine_iter", type=int, default=3)
+    parser.add_argument("--est_refine_iter", type=int, default=DEFAULT_EST_REFINE_ITER)
+    parser.add_argument("--track_refine_iter", type=int, default=DEFAULT_TRACK_REFINE_ITER)
     parser.add_argument("--kf_scale", type=float, default=0.05)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="固定随机种子以保证首帧配准和跟踪可复现")

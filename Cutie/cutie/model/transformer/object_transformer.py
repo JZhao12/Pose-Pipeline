@@ -161,7 +161,7 @@ class QueryTransformer(nn.Module):
                                                                 attn_mask,
                                                                 need_weights=need_weights)
 
-            if self.training or i <= self.num_blocks - 1 or need_weights:
+            if self.training or i < self.num_blocks - 1 or need_weights:
                 aux_logits = self.mask_pred[i + 1](pixel).squeeze(2)
                 attn_mask = self._get_aux_mask(aux_logits, selector)
                 aux_features['logits'].append(aux_logits)
