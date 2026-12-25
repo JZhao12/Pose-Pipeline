@@ -823,11 +823,20 @@ print("CUTIE_REINIT_OK")
 # --- T1-R4: README.md Sync (F7 — 5 tests) ---
 
 
+def _get_readme_section(sections: dict[str, str], *candidates: str) -> str:
+    for key in candidates:
+        val = sections.get(key)
+        if val is not None and val.strip():
+            return val
+    return ""
+
+
 def test_t1_r4_readme_known_limitations_updated_no_stale_claims():
     text = Path(ROOT, "README.md").read_text(encoding="utf-8")
     sections = read_readme_sections(text)
-    assert "known limitations" in sections
-    kl = sections["known limitations"].lower()
+    kl_raw = _get_readme_section(sections, "current known issues & limitations", "known limitations")
+    assert kl_raw, f"Known Limitations section missing or empty; keys={sorted(sections.keys())}"
+    kl = kl_raw.lower()
 
     stale_phrases = [
         "no re-detection after loss",
@@ -841,19 +850,17 @@ def test_t1_r4_readme_known_limitations_updated_no_stale_claims():
 
     assert any(k in kl for k in ("re-detect", "redetect", "re-register", "reregister", "recovery"))
     assert "symmetry" in kl
-    assert "deterministic" in kl
+    assert ("deterministic" in kl or "determinism" in kl)
 
 
 def test_t1_r4_readme_documents_offline_symmetry_schema_and_units():
     text = Path(ROOT, "README.md").read_text(encoding="utf-8")
     sections = read_readme_sections(text)
-    combined = (
-        sections.get("data layout", "")
-        + "\n"
-        + sections.get("quick start", "")
-        + "\n"
-        + sections.get("usage", "")
-    ).lower()
+    layout_sec = _get_readme_section(sections, "data layout & outputs", "data layout")
+    usage_sec = _get_readme_section(sections, "operating modes & quick start", "quick start", "usage")
+    assert layout_sec, "Data Layout section missing or empty"
+    assert usage_sec, "Operating Modes / Quick Start section missing or empty"
+    combined = (layout_sec + "\n" + usage_sec).lower()
 
     assert "symmetry.json" in combined
     assert "symmetries_continuous" in combined
@@ -880,15 +887,15 @@ def test_t1_r4_readme_cli_flags_match_runner_help():
         for line in joined.splitlines():
             for script in runners:
                 if script in line:
-                    for flag in re.findall(r"--[a-zA-Z0-9_]+", line):
+                    for flag in re.findall(r"--[a-zA-Z0-9][a-zA-Z0-9_-]*", line):
                         assert flag in helps[script], f"README documents {flag} for {script}, missing in --help"
 
 
 def test_t1_r4_readme_offline_and_bop_output_schemas_accurate():
     text = Path(ROOT, "README.md").read_text(encoding="utf-8")
     sections = read_readme_sections(text)
-    assert "outputs" in sections
-    out_sec = sections["outputs"]
+    out_sec = _get_readme_section(sections, "data layout & outputs", "outputs")
+    assert out_sec, f"Outputs section missing or empty; keys={sorted(sections.keys())}"
     for artifact in ("ob_in_cam/", "pose.npy", "bbox_2d.txt", "frame_ids.txt", "bop_results.csv", "eval.json"):
         assert artifact in out_sec, f"Outputs section missing {artifact}"
 
@@ -1599,17 +1606,22 @@ def test_t2_r4_r5_cli_help_succeeds_without_cuda():
 def test_t2_r4_readme_utf8_and_sections_present():
     text = Path(ROOT, "README.md").read_text(encoding="utf-8")
     sections = read_readme_sections(text)
-    for req in ("data layout", "outputs", "known limitations", "license", "acknowledgements"):
-        assert req in sections, f"Missing README section: {req}"
-    assert "quick start" in sections or "usage" in sections
+    assert _get_readme_section(sections, "data layout & outputs", "data layout"), "Missing README Data Layout section"
+    assert _get_readme_section(sections, "data layout & outputs", "outputs"), "Missing README Outputs section"
+    assert _get_readme_section(sections, "current known issues & limitations", "known limitations"), "Missing README Known Limitations section"
+    assert _get_readme_section(sections, "operating modes & quick start", "quick start", "usage"), "Missing README Usage / Quick Start section"
+    for req in ("license", "acknowledgements"):
+        assert _get_readme_section(sections, req), f"Missing or empty README section: {req}"
 
 
 def test_t2_r4_readme_no_contradictory_limitation_bullets():
     text = Path(ROOT, "README.md").read_text(encoding="utf-8")
     sections = read_readme_sections(text)
-    usage = (sections.get("quick start", "") + "\n" + sections.get("usage", "")).lower()
-    kl = sections.get("known limitations", "").lower()
-    if "--symmetry_file" in usage or "symmetry.json" in sections.get("data layout", "").lower():
+    usage = _get_readme_section(sections, "operating modes & quick start", "quick start", "usage").lower()
+    layout = _get_readme_section(sections, "data layout & outputs", "data layout").lower()
+    kl = _get_readme_section(sections, "current known issues & limitations", "known limitations").lower()
+    assert usage and layout and kl, "Required README sections must be non-empty"
+    if "--symmetry_file" in usage or "symmetry.json" in layout:
         assert "no symmetry metadata" not in kl
 
 

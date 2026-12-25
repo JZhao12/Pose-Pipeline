@@ -22,7 +22,7 @@ Pose-Pipeline 是一套面向 RGB-D 视频与 Intel RealSense 实时流的 **零
 
 | 模块 | 关键文件 | 核心算法与特性 |
 |---|---|---|
-| **Cutie 2D VOT** | `src/VOT.py`、`Cutie/` | 使用 `cutie-base-mega` 权重，默认开启 AMP 与 `torch.compile`，`max_internal_size=480`、`cutie_seg_threshold=0.10`、`max_mem_frames=5`。<br>- **多物体隔离重置**：单物体丢失恢复时调用 `Cutie.reinitialize_object(frame, obj_id, mask)` / `reinitialize_objects()`，只更新该物体记忆槽，绝不干扰同场其他已稳定追踪的物体。<br>- **3D→2D 抗漂移反哺**：`ObjectTrack.build_3d_corrected_mask()` 在 3D 深度高度吻合（`derr < 10 mm`）且 2D 掩码明显外溢（`sil_cov >= 0.80` 且 `sil_iou < 0.62`）时，用 3D 渲染网格扣除前景遮挡物后反哺刷新 Cutie，遏制掩码持续漂移。 |
+| **Cutie 2D VOT** | `src/VOT.py`、`Cutie/` | 使用 `cutie-base-mega` 权重，默认开启 AMP 与 `torch.compile`，`max_internal_size=480`、`cutie_seg_threshold=0.10`、`max_mem_frames=5`。<br>- **多物体隔离重置**：单物体丢失恢复时调用 `Cutie.reinitialize_object(frame, obj_id, mask)` / `reinitialize_objects()`，只更新该物体记忆槽，绝不干扰同场其他已稳定追踪的物体。<br>- **3D→2D 抗漂移反哺**：`ObjectTrack.build_3d_corrected_mask()` 在 3D 深度高度吻合（`derr < 10 mm`）且 2D 掩码覆盖 3D 主体（3D 轮廓召回率 `sil_recall >= 0.80`）同时明显外溢（`sil_iou < 0.62`）时，用 3D 渲染网格扣除前景遮挡物后反哺刷新 Cutie，遏制掩码持续漂移。 |
 
 ### 3. 6-DoF 位姿注册、逐帧追踪与容错门控
 
@@ -220,9 +220,9 @@ PYOPENGL_PLATFORM=egl python src/eval_model_free_recon.py \
 ## 四、详尽调试与排障手册
 
 ### 1. 优先用 `--replay` 脱机复现
-任何在线 GUI / 追踪 / 丢失恢复问题，先录制 10 秒序列到 `offline/<seq>/`，再用：
+任何在线 GUI / 追踪 / 丢失恢复问题，先录制 10 秒序列到 `offline/medbox_D435/`，再用：
 ```bash
-PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/<seq> --object <name> --start_paused
+PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/medbox_D435 --object medbox --start_paused
 ```
 配合 **`Step`** 逐帧步进与辅助视口切换（`CNOS Segmentation` → `Live Cutie 2D Mask` → `Depth Colormap (m)`），可立刻区分问题出在**深度传感器**、**2D 分割/Cutie 漂移**、还是 **FoundationPose 3D 精修**。
 

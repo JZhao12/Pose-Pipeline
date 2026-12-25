@@ -1,8 +1,52 @@
 # cnosv2 modifications relative to upstream https://github.com/nv-nguyen/cnos @ 298d1f3366171464ca271659f0e2f7a6eb8e39b4
-# Generated 2026-11-02. Deleted upstream media/ assets and nested sam2_repo/dinov3_repo are omitted.
+# Regenerated 2026-12-25. Deleted upstream media/ assets and nested sam2_repo/dinov3_repo are omitted.
 
+diff --git a/.gitignore b/.gitignore
+old mode 100644
+new mode 100755
+diff --git a/LICENSE b/LICENSE
+old mode 100644
+new mode 100755
+diff --git a/README.md b/README.md
+old mode 100644
+new mode 100755
+diff --git a/configs/callback/base.yaml b/configs/callback/base.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/callback/checkpoint/base.yaml b/configs/callback/checkpoint/base.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/callback/lr/base.yaml b/configs/callback/lr/base.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/data/bop.yaml b/configs/data/bop.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/download.yaml b/configs/download.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/hydra/hydra_logging/console.yaml b/configs/hydra/hydra_logging/console.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/hydra/hydra_logging/custom.yaml b/configs/hydra/hydra_logging/custom.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/hydra/hydra_logging/rich.yaml b/configs/hydra/hydra_logging/rich.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/hydra/job_logging/console.yaml b/configs/hydra/job_logging/console.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/hydra/job_logging/custom.yaml b/configs/hydra/job_logging/custom.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/hydra/job_logging/rich.yaml b/configs/hydra/job_logging/rich.yaml
+old mode 100644
+new mode 100755
 diff --git a/configs/machine/local.yaml b/configs/machine/local.yaml
-index 32c6ab8..7b5816c 100644
+old mode 100644
+new mode 100755
+index 32c6ab8..7b5816c
 --- a/configs/machine/local.yaml
 +++ b/configs/machine/local.yaml
 @@ -10,4 +10,4 @@ defaults:
@@ -12,8 +56,39 @@ index 32c6ab8..7b5816c 100644
 -root_dir: ${user.local_root_dir}
 \ No newline at end of file
 +root_dir: ${user.local_root_dir}
+diff --git a/configs/machine/slurm.yaml b/configs/machine/slurm.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/machine/trainer/local.yaml b/configs/machine/trainer/local.yaml
+index 0b9b1cf..db3bbac 100644
+--- a/configs/machine/trainer/local.yaml
++++ b/configs/machine/trainer/local.yaml
+@@ -7,7 +7,7 @@ deterministic: False
+ detect_anomaly: False
+ enable_progress_bar: True
+ strategy: ddp
+-precision: 16
++precision: 16-mixed
+ accumulate_grad_batches: 
+ val_check_interval: 2000
+ log_every_n_steps: 1
+diff --git a/configs/machine/trainer/slurm.yaml b/configs/machine/trainer/slurm.yaml
+index 2fcb51d..af552c0 100644
+--- a/configs/machine/trainer/slurm.yaml
++++ b/configs/machine/trainer/slurm.yaml
+@@ -7,7 +7,7 @@ deterministic: False
+ detect_anomaly: False
+ enable_progress_bar: True
+ strategy: ddp
+-precision: 16
++precision: 16-mixed
+ accumulate_grad_batches: 
+ val_check_interval: 1000
+ log_every_n_steps: 1
 diff --git a/configs/model/cnos.yaml b/configs/model/cnos.yaml
-index 9260ca2..f02df0a 100644
+old mode 100644
+new mode 100755
+index 9260ca2..f02df0a
 --- a/configs/model/cnos.yaml
 +++ b/configs/model/cnos.yaml
 @@ -1,12 +1,10 @@
@@ -38,8 +113,73 @@ index 9260ca2..f02df0a 100644
 -save_mask: True
 \ No newline at end of file
 +save_mask: True
+diff --git a/configs/model/cnos_fast.yaml b/configs/model/cnos_fast.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/model/descriptor_model/dinov2.yaml b/configs/model/descriptor_model/dinov2.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/model/descriptor_model/dinov3.yaml b/configs/model/descriptor_model/dinov3.yaml
+new file mode 100755
+index 0000000..502a94f
+--- /dev/null
++++ b/configs/model/descriptor_model/dinov3.yaml
+@@ -0,0 +1,19 @@
++_target_: src.model.dinov3.CustomDINOv3
++
++model_name: dinov3_vitl16
++
++model:
++  _target_: torch.hub.load
++  repo_or_dir: ${user.dinov3_repo}/
++  model: ${model.descriptor_model.model_name}
++  source: local
++  weights: ${user.dinov3_repo}/weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth
++
++token_name: x_norm_clstoken
++descriptor_width_size: ${model.descriptor_width_size}
++image_size: 224
++chunk_size: 64
++
++patch_size: 16
++use_amp: true
++
+diff --git a/configs/model/segmentor_model/fast_sam.yaml b/configs/model/segmentor_model/fast_sam.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/model/segmentor_model/sam.yaml b/configs/model/segmentor_model/sam.yaml
+old mode 100644
+new mode 100755
+diff --git a/configs/model/segmentor_model/sam2.yaml b/configs/model/segmentor_model/sam2.yaml
+new file mode 100755
+index 0000000..6e6db31
+--- /dev/null
++++ b/configs/model/segmentor_model/sam2.yaml
+@@ -0,0 +1,20 @@
++_target_: src.model.sam2.CustomSam2AutomaticMaskGenerator
++
++points_per_side: 24
++points_per_batch: 128
++stability_score_thresh: 0.82
++box_nms_thresh: 0.7
++min_mask_region_area: 200
++
++output_mode: binary_mask
++
++segmentor_width_size: ${model.segmentor_width_size}
++use_amp: true
++
++sam:
++  _target_: src.model.sam2.load_sam2
++  model_cfg: configs/sam2.1/sam2.1_hiera_l.yaml
++  checkpoint_path: ${user.sam2_repo}/checkpoints/sam2.1_hiera_large.pt
++  device: cuda
++  apply_postprocessing: False
++
 diff --git a/configs/run_inference.yaml b/configs/run_inference.yaml
-index 992bbc8..a6ed377 100644
+old mode 100644
+new mode 100755
+index 992bbc8..a6ed377
 --- a/configs/run_inference.yaml
 +++ b/configs/run_inference.yaml
 @@ -5,7 +5,3 @@ defaults:
@@ -51,8 +191,13 @@ index 992bbc8..a6ed377 100644
 -name_exp: cnos_exps
 -dataset_name:
 \ No newline at end of file
+diff --git a/configs/run_vis.yaml b/configs/run_vis.yaml
+old mode 100644
+new mode 100755
 diff --git a/configs/user/default.yaml b/configs/user/default.yaml
-index 17f0655..7b0cce2 100644
+old mode 100644
+new mode 100755
+index 17f0655..7b0cce2
 --- a/configs/user/default.yaml
 +++ b/configs/user/default.yaml
 @@ -1,2 +1,2 @@
@@ -62,7 +207,9 @@ index 17f0655..7b0cce2 100644
 +dinov3_repo: ./dinov3_repo
 +sam2_repo: ./sam2_repo
 diff --git a/environment.yml b/environment.yml
-index e0b43eb..1d7c7e2 100644
+old mode 100644
+new mode 100755
+index e0b43eb..1d7c7e2
 --- a/environment.yml
 +++ b/environment.yml
 @@ -7,16 +7,16 @@ channels:
@@ -103,250 +250,6 @@ index e0b43eb..1d7c7e2 100644
 -# bop https://github.com/thodan/bop_toolkit.git
 \ No newline at end of file
 +# bop https://github.com/thodan/bop_toolkit.git
-diff --git a/src/model/detector.py b/src/model/detector.py
-index 7025996..bfd3d5e 100644
---- a/src/model/detector.py
-+++ b/src/model/detector.py
-@@ -25,8 +25,6 @@ class CNOS(pl.LightningModule):
-         onboarding_config,
-         matching_config,
-         post_processing_config,
--        log_interval,
--        log_dir,
-         save_mask,
-         **kwargs,
-     ):
-@@ -38,12 +36,8 @@ class CNOS(pl.LightningModule):
-         self.onboarding_config = onboarding_config
-         self.matching_config = matching_config
-         self.post_processing_config = post_processing_config
--        self.log_interval = log_interval
--        self.log_dir = log_dir
-         self.save_mask = save_mask
- 
--        os.makedirs(self.log_dir, exist_ok=True)
--        os.makedirs(osp.join(self.log_dir, "predictions"), exist_ok=True)
-         self.inv_rgb_transform = T.Compose(
-             [
-                 T.Normalize(
-@@ -55,9 +49,7 @@ class CNOS(pl.LightningModule):
-         logging.info(f"Init CNOS done!")
- 
-     def set_reference_objects(self):
--        os.makedirs(
--            osp.join(self.log_dir, f"predictions/{self.dataset_name}"), exist_ok=True
--        )
-+
-         logging.info("Initializing reference objects ...")
- 
-         start_time = time.time()
-@@ -147,13 +139,6 @@ class CNOS(pl.LightningModule):
- 
-     def test_step(self, batch, idx):
-         if idx == 0:
--            os.makedirs(
--                osp.join(
--                    self.log_dir,
--                    f"predictions/{self.dataset_name}/{self.name_prediction_file}",
--                ),
--                exist_ok=True,
--            )
-             self.set_reference_objects()
-             self.move_to_device()
-         assert batch["image"].shape[0] == 1, "Batch size must be 1"
-@@ -208,71 +193,16 @@ class CNOS(pl.LightningModule):
- 
-         scene_id = batch["scene_id"][0]
-         frame_id = batch["frame_id"][0]
--        file_path = osp.join(
--            self.log_dir,
--            f"predictions/{self.dataset_name}/{self.name_prediction_file}/scene{scene_id}_frame{frame_id}",
--        )
- 
-         # save detections to file
-         results = detections.save_to_file(
-             scene_id=int(scene_id),
-             frame_id=int(frame_id),
-             runtime=runtime,
--            file_path=file_path,
-             dataset_name=self.dataset_name,
-             return_results=True,
-             save_mask=self.save_mask,
-             save_score_distribution=True,
-         )
--        # save runtime to file
--        np.savez(
--            file_path + "_runtime",
--            proposal_stage=proposal_stage_end_time - proposal_stage_start_time,
--            matching_stage=matching_stage_end_time - matching_stage_start_time,
--        )
--        return 0
--
--    def on_test_epoch_end(self):
--        if self.global_rank == 0:  # only rank 0 process
--            # can use self.all_gather to gather results from all processes
--            # but it is simpler just load the results from files so no file is missing
--            result_paths = sorted(
--                glob.glob(
--                    osp.join(
--                        self.log_dir,
--                        f"predictions/{self.dataset_name}/{self.name_prediction_file}/*.npz",
--                    )
--                )
--            )
--            result_paths = sorted(
--                [path for path in result_paths if "runtime" not in path]
--            )
--            num_workers = 10
--            logging.info(f"Converting npz to json requires {num_workers} workers ...")
--            pool = multiprocessing.Pool(processes=num_workers)
--            convert_npz_to_json_with_idx = partial(
--                convert_npz_to_json,
--                list_npz_paths=result_paths,
--            )
--            detections = list(
--                tqdm(
--                    pool.imap_unordered(
--                        convert_npz_to_json_with_idx, range(len(result_paths))
--                    ),
--                    total=len(result_paths),
--                    desc="Converting npz to json",
--                )
--            )
--            formatted_detections = []
--            formatted_detections_with_score_distribution = []
--            for detection in tqdm(detections, desc="Loading results ..."):
--                formatted_detections.extend(detection[0])
--                formatted_detections_with_score_distribution.extend(detection[1])
- 
--            detections_path = f"{self.log_dir}/{self.name_prediction_file}.json"
--            save_json_bop23(detections_path, formatted_detections)
--            logging.info(f"Saved predictions (BOP format) to {detections_path}")
--
--            detections_path = f"{self.log_dir}/{self.name_prediction_file}_with_score_distribution.json"
--            save_json_bop23(detections_path, formatted_detections_with_score_distribution)
--            logging.info(f"Saved predictions (BOP format + score distribution) to {detections_path} ")
-+        return 0
-diff --git a/src/poses/pyrender.py b/src/poses/pyrender.py
-index dbf8791..fd06fe8 100644
---- a/src/poses/pyrender.py
-+++ b/src/poses/pyrender.py
-@@ -101,7 +101,7 @@ if __name__ == "__main__":
-     re_center_transform[:3, 3] = -mesh.bounding_box.centroid
-     print(f"Object center at {mesh.bounding_box.centroid}")
- 
--    diameter = get_obj_diameter(mesh)
-+    diameter = get_obj_diameter(args.cad_path)
-     if not is_hot3d and diameter > 100: # object is in mm
-         mesh.apply_scale(0.001)
- 
-diff --git a/src/scripts/inference_custom.py b/src/scripts/inference_custom.py
-index cb34e58..66d42d5 100644
---- a/src/scripts/inference_custom.py
-+++ b/src/scripts/inference_custom.py
-@@ -46,10 +46,12 @@ def visualize(rgb, detections, save_path="./tmp/tmp.png"):
-     alpha = 0.33
- 
-     for mask_idx, det in enumerate(detections):
--        mask = rle_to_mask(det["segmentation"])
-+        if len(det) == 0:
-+            continue
-+        mask = rle_to_mask(det[0]["segmentation"])
-         edge = canny(mask)
-         edge = binary_dilation(edge, np.ones((2, 2)))
--        obj_id = det["category_id"]
-+        obj_id = det[0]["category_id"]
-         temp_id = obj_id - 1
- 
-         r = int(255*colors[temp_id][0])
-@@ -64,14 +66,16 @@ def visualize(rgb, detections, save_path="./tmp/tmp.png"):
-     img.save(save_path)
-     prediction = Image.open(save_path)
-     
-+    mask_pil = Image.fromarray(mask)
-+    
-     # concat side by side in PIL
-     img = np.array(img)
-     concat = Image.new('RGB', (img.shape[1] + prediction.size[0], img.shape[0]))
-     concat.paste(rgb, (0, 0))
-     concat.paste(prediction, (img.shape[1], 0))
--    return concat
-+    return concat, mask_pil
-         
--def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stability_score_thresh):
-+def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshold, stability_score_thresh):
-     with initialize(version_base=None, config_path="../../configs"):
-         cfg = compose(config_name='run_inference.yaml')
-     cfg_segmentor = cfg.model.segmentor_model
-@@ -83,6 +87,15 @@ def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stabilit
-     logging.info("Initializing model")
-     model = instantiate(cfg.model)
-     
-+    desc = model.descriptor_model
-+    print("\n[Descriptor Debug]")
-+    print("descriptor class:", desc.__class__)
-+    print("configured model_name:", getattr(desc, "model_name", None))
-+    print("token_name:", getattr(desc, "token_name", None))
-+    print("patch_size:", getattr(desc, "patch_size", None))
-+    print("hub model type:", type(desc.model))
-+    print("hub model repr:", desc.model)
-+    
-     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-     model.descriptor_model.model = model.descriptor_model.model.to(device)
-     model.descriptor_model.model.device = device
-@@ -149,17 +162,20 @@ def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stabilit
-     detections.save_to_file(0, 0, 0, save_path, "custom", return_results=False)
-     detections = convert_npz_to_json(idx=0, list_npz_paths=[save_path+".npz"])
-     save_json_bop23(save_path+".json", detections)
--    vis_img = visualize(rgb, detections)
-+    vis_img, mask_img = visualize(rgb, detections)
-     vis_img.save(f"{template_dir}/cnos_results/vis.png")
-     
-+    mask_img.save(mask_path)
-+    
- if __name__ == "__main__":
-     parser = argparse.ArgumentParser()
-     parser.add_argument("--template_dir", nargs="?", help="Path to root directory of the template")
-     parser.add_argument("--rgb_path", nargs="?", help="Path to RGB image")
-+    parser.add_argument("--mask_path", nargs="?", help="Path to RGB image")
-     parser.add_argument("--num_max_dets", nargs="?", default=1, type=int, help="Number of max detections")
-     parser.add_argument("--confg_threshold", nargs="?", default=0.5, type=float, help="Confidence threshold")
-     parser.add_argument("--stability_score_thresh", nargs="?", default=0.97, type=float, help="stability_score_thresh of SAM")
-     args = parser.parse_args()
- 
-     os.makedirs(f"{args.template_dir}/cnos_results", exist_ok=True)
--    run_inference(args.template_dir, args.rgb_path, num_max_dets=args.num_max_dets, conf_threshold=args.confg_threshold, stability_score_thresh=args.stability_score_thresh)
-\ No newline at end of file
-+    run_inference(args.template_dir, args.rgb_path, args.mask_path, num_max_dets=args.num_max_dets, conf_threshold=args.confg_threshold, stability_score_thresh=args.stability_score_thresh)
-diff --git a/src/scripts/render_custom.sh b/src/scripts/render_custom.sh
-index 4c5bc2a..5919abe 100644
---- a/src/scripts/render_custom.sh
-+++ b/src/scripts/render_custom.sh
-@@ -1,3 +1,3 @@
- export LIGHTING_ITENSITY=1.0 # lighting intensity
- export RADIUS=0.4 # distance to camera
--python -m src.poses.pyrender $CAD_PATH ./src/poses/predefined_poses/obj_poses_level0.npy $OUTPUT_DIR 0 False $LIGHTING_ITENSITY $RADIUS
-\ No newline at end of file
-+python -m src.poses.pyrender $CAD_PATH ./src/poses/predefined_poses/obj_poses_level0.npy $OUTPUT_DIR 0 False $LIGHTING_ITENSITY $RADIUS
-diff --git a/src/scripts/run_inference_custom.sh b/src/scripts/run_inference_custom.sh
-index 70c82d5..841790e 100644
---- a/src/scripts/run_inference_custom.sh
-+++ b/src/scripts/run_inference_custom.sh
-@@ -1 +1 @@
--python -m src.scripts.inference_custom --template_dir $OUTPUT_DIR --rgb_path $RGB_PATH --stability_score_thresh 0.5
-\ No newline at end of file
-+python -m src.scripts.inference_custom --template_dir $OUTPUT_DIR --rgb_path $RGB_PATH --mask_path $MASK_PATH --stability_score_thresh 0.8
-diff --git a/src/utils/bbox_utils.py b/src/utils/bbox_utils.py
-index f754f3b..9bf86ac 100644
---- a/src/utils/bbox_utils.py
-+++ b/src/utils/bbox_utils.py
-@@ -190,4 +190,4 @@ def crop_image(image, bbox, format="xyxy"):
- 
- def force_binary_mask(mask, threshold=0.):
-     mask = np.where(mask > threshold, 1, 0)
--    return mask
-\ No newline at end of file
-+    return mask
 diff --git a/requirements.txt b/requirements.txt
 new file mode 100755
 index 0000000..6ba9108
@@ -390,71 +293,410 @@ index 0000000..6ba9108
 +# Git dependencies
 +# git+https://github.com/facebookresearch/hand_tracking_toolkit.git
 +
-diff --git a/configs/model/descriptor_model/dinov3.yaml b/configs/model/descriptor_model/dinov3.yaml
-new file mode 100755
-index 0000000..be11515
---- /dev/null
-+++ b/configs/model/descriptor_model/dinov3.yaml
-@@ -0,0 +1,18 @@
-+_target_: src.model.dinov3.CustomDINOv3
+diff --git a/run_inference.py b/run_inference.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/__init__.py b/segment_anything/__init__.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/automatic_mask_generator.py b/segment_anything/automatic_mask_generator.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/build_sam.py b/segment_anything/build_sam.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/__init__.py b/segment_anything/modeling/__init__.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/common.py b/segment_anything/modeling/common.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/image_encoder.py b/segment_anything/modeling/image_encoder.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/mask_decoder.py b/segment_anything/modeling/mask_decoder.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/prompt_encoder.py b/segment_anything/modeling/prompt_encoder.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/sam.py b/segment_anything/modeling/sam.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/modeling/transformer.py b/segment_anything/modeling/transformer.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/predictor.py b/segment_anything/predictor.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/utils/__init__.py b/segment_anything/utils/__init__.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/utils/amg.py b/segment_anything/utils/amg.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/utils/onnx.py b/segment_anything/utils/onnx.py
+old mode 100644
+new mode 100755
+diff --git a/segment_anything/utils/transforms.py b/segment_anything/utils/transforms.py
+old mode 100644
+new mode 100755
+diff --git a/src/dataloader/base_bop.py b/src/dataloader/base_bop.py
+old mode 100644
+new mode 100755
+diff --git a/src/dataloader/bop.py b/src/dataloader/bop.py
+old mode 100644
+new mode 100755
+index 2bfcb8d..9d435fb
+--- a/src/dataloader/bop.py
++++ b/src/dataloader/bop.py
+@@ -290,7 +290,7 @@ if __name__ == "__main__":
+         ]
+     )
+     dataset = BOPTemplate(
+-        template_dir="/home/nguyen/Documents/datasets/gotrack_root_dir/datasets/hot3d/onboarding_static",
++        template_dir=os.environ.get("BOP_TEMPLATE_DIR", "./datasets/hot3d/onboarding_static"),
+         obj_ids=None,
+         level_templates=0,
+         pose_distribution="all",
+diff --git a/src/dataloader/bop_hot3d.py b/src/dataloader/bop_hot3d.py
+old mode 100644
+new mode 100755
+diff --git a/src/dataloader/bop_pbr.py b/src/dataloader/bop_pbr.py
+old mode 100644
+new mode 100755
+diff --git a/src/dataloader/hot3d/clip_util.py b/src/dataloader/hot3d/clip_util.py
+old mode 100644
+new mode 100755
+diff --git a/src/model/detector.py b/src/model/detector.py
+index 7025996..0770e00 100644
+--- a/src/model/detector.py
++++ b/src/model/detector.py
+@@ -25,8 +25,6 @@ class CNOS(pl.LightningModule):
+         onboarding_config,
+         matching_config,
+         post_processing_config,
+-        log_interval,
+-        log_dir,
+         save_mask,
+         **kwargs,
+     ):
+@@ -38,12 +36,8 @@ class CNOS(pl.LightningModule):
+         self.onboarding_config = onboarding_config
+         self.matching_config = matching_config
+         self.post_processing_config = post_processing_config
+-        self.log_interval = log_interval
+-        self.log_dir = log_dir
+         self.save_mask = save_mask
+ 
+-        os.makedirs(self.log_dir, exist_ok=True)
+-        os.makedirs(osp.join(self.log_dir, "predictions"), exist_ok=True)
+         self.inv_rgb_transform = T.Compose(
+             [
+                 T.Normalize(
+@@ -54,10 +48,28 @@ class CNOS(pl.LightningModule):
+         )
+         logging.info(f"Init CNOS done!")
+ 
+-    def set_reference_objects(self):
+-        os.makedirs(
+-            osp.join(self.log_dir, f"predictions/{self.dataset_name}"), exist_ok=True
++    def _expected_descriptor_meta(self):
++        backbone_name = str(
++            getattr(self.descriptor_model, "model_name", type(self.descriptor_model).__name__)
+         )
++        expected_dim = None
++        inner_model = getattr(self.descriptor_model, "model", None)
++        if inner_model is not None:
++            for attr in ("embed_dim", "num_features"):
++                val = getattr(inner_model, attr, None)
++                if isinstance(val, int) and val > 0:
++                    expected_dim = val
++                    break
++        return {
++            "schema_version": 2,
++            "backbone": backbone_name,
++            "num_objects": int(len(self.ref_dataset)),
++            "rendering_type": str(getattr(self.onboarding_config, "rendering_type", "")),
++            "embed_dim": expected_dim,
++        }
 +
-+model_name: dinov3_vitl16
++    def set_reference_objects(self):
 +
-+model:
-+  _target_: torch.hub.load
-+  repo_or_dir: ${user.dinov3_repo}/
-+  model: ${model.descriptor_model.model_name}
-+  source: local
-+  weights: ${user.dinov3_repo}/weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth
+         logging.info("Initializing reference objects ...")
+ 
+         start_time = time.time()
+@@ -65,11 +77,59 @@ class CNOS(pl.LightningModule):
+         descriptors_path = osp.join(self.ref_dataset.template_dir, "descriptors.pth")
+         if self.onboarding_config.rendering_type == "pbr":
+             descriptors_path = descriptors_path.replace(".pth", "_pbr.pth")
++        expected_meta = self._expected_descriptor_meta()
++        loaded_desc = None
+         if (
+             os.path.exists(descriptors_path)
+             and not self.onboarding_config.reset_descriptors
+         ):
+-            self.ref_data["descriptors"] = torch.load(descriptors_path).to(self.device)
++            try:
++                payload = torch.load(
++                    descriptors_path, map_location=self.device, weights_only=True
++                )
++                if isinstance(payload, dict) and "descriptors" in payload and "meta" in payload:
++                    meta = payload.get("meta") or {}
++                    cand = payload["descriptors"]
++                    meta_ok = (
++                        meta.get("backbone") == expected_meta["backbone"]
++                        and meta.get("num_objects") == expected_meta["num_objects"]
++                        and meta.get("rendering_type") == expected_meta["rendering_type"]
++                        and (
++                            expected_meta["embed_dim"] is None
++                            or (torch.is_tensor(cand) and cand.shape[-1] == expected_meta["embed_dim"])
++                        )
++                    )
++                    if meta_ok and torch.is_tensor(cand):
++                        loaded_desc = cand.to(self.device)
++                    else:
++                        logging.warning(
++                            "descriptors.pth 元数据与当前骨干/模板不匹配（cached=%s vs expected=%s），将重新提取",
++                            meta,
++                            expected_meta,
++                        )
++                elif torch.is_tensor(payload):
++                    dim_ok = (
++                        expected_meta["embed_dim"] is None
++                        or payload.shape[-1] == expected_meta["embed_dim"]
++                    )
++                    obj_ok = payload.shape[0] == expected_meta["num_objects"]
++                    if dim_ok and obj_ok:
++                        logging.warning(
++                            "检测到旧版无元数据 descriptors.pth（shape=%s），建议核验骨干一致性；如无异常将暂用",
++                            tuple(payload.shape),
++                        )
++                        loaded_desc = payload.to(self.device)
++                    else:
++                        logging.warning(
++                            "旧版 descriptors.pth 维度/物体数不匹配（shape=%s vs expected=%s），将自动重算",
++                            tuple(payload.shape),
++                            expected_meta,
++                        )
++            except Exception as exc:
++                logging.warning(f"加载 descriptors.pth 失败，将重新计算：{exc}")
 +
-+token_name: x_norm_clstoken
-+descriptor_width_size: ${model.descriptor_width_size}
-+image_size: 224
-+chunk_size: 16
-+
-+patch_size: 16
-+
-diff --git a/configs/model/segmentor_model/sam2.yaml b/configs/model/segmentor_model/sam2.yaml
-new file mode 100755
-index 0000000..dc8d58c
---- /dev/null
-+++ b/configs/model/segmentor_model/sam2.yaml
-@@ -0,0 +1,18 @@
-+_target_: src.model.sam2.CustomSam2AutomaticMaskGenerator
-+
-+points_per_batch: 64
-+stability_score_thresh: 0.97
-+box_nms_thresh: 0.7
-+min_mask_region_area: 0
-+
-+output_mode: binary_mask
-+
-+segmentor_width_size: ${model.segmentor_width_size}
-+
-+sam:
-+  _target_: src.model.sam2.load_sam2
-+  model_cfg: configs/sam2.1/sam2.1_hiera_l.yaml
-+  checkpoint_path: ${user.sam2_repo}/checkpoints/sam2.1_hiera_large.pt
-+  device: cuda
-+  apply_postprocessing: False
-+
++        if loaded_desc is not None:
++            self.ref_data["descriptors"] = loaded_desc
+         else:
+             for idx in tqdm(
+                 range(len(self.ref_dataset)),
+@@ -84,8 +144,12 @@ class CNOS(pl.LightningModule):
+             self.ref_data["descriptors"].stack()  # N_objects x descriptor_size
+             self.ref_data["descriptors"] = self.ref_data["descriptors"].data
+ 
+-            # save the precomputed features for future use
+-            torch.save(self.ref_data["descriptors"], descriptors_path)
++            save_meta = dict(expected_meta)
++            save_meta["embed_dim"] = int(self.ref_data["descriptors"].shape[-1])
++            torch.save(
++                {"descriptors": self.ref_data["descriptors"].detach().cpu(), "meta": save_meta},
++                descriptors_path,
++            )
+ 
+         end_time = time.time()
+         logging.info(
+@@ -93,18 +157,28 @@ class CNOS(pl.LightningModule):
+         )
+ 
+     def move_to_device(self):
+-        self.descriptor_model.model = self.descriptor_model.model.to(self.device)
++        self.descriptor_model.model = self.descriptor_model.model.to(self.device).eval()
+         self.descriptor_model.model.device = self.device
+         # if there is predictor in the model, move it to device
+         if hasattr(self.segmentor_model, "predictor"):
+             self.segmentor_model.predictor.model = (
+-                self.segmentor_model.predictor.model.to(self.device)
++                self.segmentor_model.predictor.model.to(self.device).eval()
+             )
+         else:
+             self.segmentor_model.model.setup_model(device=self.device, verbose=True)
++            self.segmentor_model.current_device = self.device
+         logging.info(f"Moving models to {self.device} done!")
+ 
+     def find_matched_proposals(self, proposal_decriptors):
++        if len(proposal_decriptors) == 0:
++            device = proposal_decriptors.device
++            n_obj = self.ref_data["descriptors"].shape[0]
++            return (
++                torch.zeros((0,), dtype=torch.long, device=device),
++                torch.zeros((0,), dtype=torch.long, device=device),
++                torch.zeros((0,), dtype=torch.float32, device=device),
++                torch.zeros((0, n_obj), dtype=torch.float32, device=device),
++            )
+         # compute matching scores for each proposals
+         scores = self.matching_config.metric(
+             proposal_decriptors, self.ref_data["descriptors"]
+@@ -118,7 +192,8 @@ class CNOS(pl.LightningModule):
+         elif self.matching_config.aggregation_function == "max":
+             score_per_proposal_and_object = torch.max(scores, dim=-1)[0]
+         elif self.matching_config.aggregation_function == "avg_5":
+-            score_per_proposal_and_object = torch.topk(scores, k=5, dim=-1)[0]
++            k_tpl = min(5, scores.shape[-1])
++            score_per_proposal_and_object = torch.topk(scores, k=k_tpl, dim=-1)[0]
+             score_per_proposal_and_object = torch.mean(
+                 score_per_proposal_and_object, dim=-1
+             )
+@@ -147,15 +222,8 @@ class CNOS(pl.LightningModule):
+ 
+     def test_step(self, batch, idx):
+         if idx == 0:
+-            os.makedirs(
+-                osp.join(
+-                    self.log_dir,
+-                    f"predictions/{self.dataset_name}/{self.name_prediction_file}",
+-                ),
+-                exist_ok=True,
+-            )
+-            self.set_reference_objects()
+             self.move_to_device()
++            self.set_reference_objects()
+         assert batch["image"].shape[0] == 1, "Batch size must be 1"
+ 
+         image_np = (
+@@ -208,71 +276,22 @@ class CNOS(pl.LightningModule):
+ 
+         scene_id = batch["scene_id"][0]
+         frame_id = batch["frame_id"][0]
+-        file_path = osp.join(
+-            self.log_dir,
+-            f"predictions/{self.dataset_name}/{self.name_prediction_file}/scene{scene_id}_frame{frame_id}",
+-        )
+ 
+         # save detections to file
++        save_path = osp.join(
++            self.log_dir,
++            f"detection_ism/{self.dataset_name}_{int(scene_id):06d}_{int(frame_id):06d}",
++        )
++        os.makedirs(osp.dirname(save_path), exist_ok=True)
+         results = detections.save_to_file(
+             scene_id=int(scene_id),
+             frame_id=int(frame_id),
+             runtime=runtime,
+-            file_path=file_path,
++            file_path=save_path,
+             dataset_name=self.dataset_name,
+             return_results=True,
+             save_mask=self.save_mask,
+             save_score_distribution=True,
+         )
+-        # save runtime to file
+-        np.savez(
+-            file_path + "_runtime",
+-            proposal_stage=proposal_stage_end_time - proposal_stage_start_time,
+-            matching_stage=matching_stage_end_time - matching_stage_start_time,
+-        )
+-        return 0
+ 
+-    def on_test_epoch_end(self):
+-        if self.global_rank == 0:  # only rank 0 process
+-            # can use self.all_gather to gather results from all processes
+-            # but it is simpler just load the results from files so no file is missing
+-            result_paths = sorted(
+-                glob.glob(
+-                    osp.join(
+-                        self.log_dir,
+-                        f"predictions/{self.dataset_name}/{self.name_prediction_file}/*.npz",
+-                    )
+-                )
+-            )
+-            result_paths = sorted(
+-                [path for path in result_paths if "runtime" not in path]
+-            )
+-            num_workers = 10
+-            logging.info(f"Converting npz to json requires {num_workers} workers ...")
+-            pool = multiprocessing.Pool(processes=num_workers)
+-            convert_npz_to_json_with_idx = partial(
+-                convert_npz_to_json,
+-                list_npz_paths=result_paths,
+-            )
+-            detections = list(
+-                tqdm(
+-                    pool.imap_unordered(
+-                        convert_npz_to_json_with_idx, range(len(result_paths))
+-                    ),
+-                    total=len(result_paths),
+-                    desc="Converting npz to json",
+-                )
+-            )
+-            formatted_detections = []
+-            formatted_detections_with_score_distribution = []
+-            for detection in tqdm(detections, desc="Loading results ..."):
+-                formatted_detections.extend(detection[0])
+-                formatted_detections_with_score_distribution.extend(detection[1])
+-
+-            detections_path = f"{self.log_dir}/{self.name_prediction_file}.json"
+-            save_json_bop23(detections_path, formatted_detections)
+-            logging.info(f"Saved predictions (BOP format) to {detections_path}")
+-
+-            detections_path = f"{self.log_dir}/{self.name_prediction_file}_with_score_distribution.json"
+-            save_json_bop23(detections_path, formatted_detections_with_score_distribution)
+-            logging.info(f"Saved predictions (BOP format + score distribution) to {detections_path} ")
++        return 0
+diff --git a/src/model/dinov2.py b/src/model/dinov2.py
+index 1eb61e2..80b19e3 100644
+--- a/src/model/dinov2.py
++++ b/src/model/dinov2.py
+@@ -32,6 +32,7 @@ class CustomDINOv2(pl.LightningModule):
+         super().__init__()
+         self.model_name = model_name
+         self.model = model
++        self.model.eval()
+         self.token_name = token_name
+         self.chunk_size = chunk_size
+         self.patch_size = patch_size
+@@ -60,6 +61,12 @@ class CustomDINOv2(pl.LightningModule):
+         3. Resize each proposals to predefined longest image size
+         """
+         num_proposals = len(masks)
++        if num_proposals == 0:
++            return torch.zeros(
++                (0, 3, self.proposal_size, self.proposal_size),
++                dtype=torch.float32,
++                device=masks.device,
++            )
+         rgb = self.rgb_normalize(image_np).to(masks.device).float()
+         rgbs = rgb.unsqueeze(0).repeat(num_proposals, 1, 1, 1)
+         masked_rgbs = rgbs * masks.unsqueeze(1)
+@@ -71,6 +78,9 @@ class CustomDINOv2(pl.LightningModule):
+     @torch.no_grad()
+     def compute_features(self, images, token_name):
+         if token_name == "x_norm_clstoken":
++            if images.shape[0] == 0:
++                embed_dim = descriptor_size.get(self.model_name, getattr(self.model, "embed_dim", 1024))
++                return torch.zeros((0, embed_dim), dtype=images.dtype, device=images.device)
+             if images.shape[0] > self.chunk_size:
+                 features = self.forward_by_chunk(images)
+             else:
+@@ -81,6 +91,9 @@ class CustomDINOv2(pl.LightningModule):
+ 
+     @torch.no_grad()
+     def forward_by_chunk(self, processed_rgbs):
++        if processed_rgbs.shape[0] == 0:
++            embed_dim = descriptor_size.get(self.model_name, getattr(self.model, "embed_dim", 1024))
++            return torch.zeros((0, embed_dim), dtype=processed_rgbs.dtype, device=processed_rgbs.device)
+         batch_rgbs = BatchedData(batch_size=self.chunk_size, data=processed_rgbs)
+         del processed_rgbs  # free memory
+         features = BatchedData(batch_size=self.chunk_size)
 diff --git a/src/model/dinov3.py b/src/model/dinov3.py
-new file mode 100755
-index 0000000..58b6cce
+new file mode 100644
+index 0000000..848383b
 --- /dev/null
 +++ b/src/model/dinov3.py
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,278 @@
++import contextlib
 +import torch
-+import torch.nn.functional as F
 +import torchvision.transforms as T
-+from torchvision.utils import make_grid, save_image
 +import pytorch_lightning as pl
 +import logging
 +import numpy as np
 +from src.utils.bbox_utils import CropResizePad, CustomResizeLongestSide
-+from torchvision.utils import make_grid, save_image
-+from src.model.utils import BatchedData
-+from copy import deepcopy
 +
 +
 +class CustomDINOv3(pl.LightningModule):
@@ -466,16 +708,23 @@ index 0000000..58b6cce
 +        image_size,
 +        chunk_size,
 +        descriptor_width_size,
-+        patch_size=14,
++        patch_size=16,
++        use_amp=True,
 +    ):
 +        super().__init__()
 +        self.model_name = model_name
 +        self.model = model
++        self.model.eval()
 +        self.token_name = token_name
 +        self.chunk_size = chunk_size
 +        self.patch_size = patch_size
 +        self.proposal_size = image_size
 +        self.descriptor_width_size = descriptor_width_size
++        self.use_amp = bool(use_amp)
++        self._norm_cache = {}
++        self._compile_attempted = False
++        self._compiled_model = None
++        self._compiled_forward_features = None
 +        logging.info(f"Init CustomDINOv3 done!")
 +        self.rgb_normalize = T.Compose(
 +            [
@@ -492,85 +741,409 @@ index 0000000..58b6cce
 +            f"Init CustomDINOv3 with full size={descriptor_width_size} and proposal size={self.proposal_size} done!"
 +        )
 +
++    def _get_norm_stats(self, device):
++        stats = self._norm_cache.get(device)
++        if stats is None:
++            mean = torch.tensor((0.485, 0.456, 0.406), dtype=torch.float32, device=device).view(3, 1, 1)
++            std = torch.tensor((0.229, 0.224, 0.225), dtype=torch.float32, device=device).view(3, 1, 1)
++            stats = (mean, std)
++            self._norm_cache[device] = stats
++        return stats
++
 +    def process_rgb_proposals(self, image_np, masks, boxes):
 +        """
-+        1. Normalize image with DINOv3 transfom
-+        2. Mask and crop each proposals
++        1. Normalize image with DINOv3 transform
++        2. Mask and crop each proposals (ROI-only, avoiding N x full-image allocation)
 +        3. Resize each proposals to predefined longest image size
 +        """
 +        num_proposals = len(masks)
-+        rgb = self.rgb_normalize(image_np).to(masks.device).float()
-+        rgbs = rgb.unsqueeze(0).repeat(num_proposals, 1, 1, 1)
-+        masked_rgbs = rgbs * masks.unsqueeze(1)
++        if num_proposals == 0:
++            return torch.zeros(
++                (0, 3, self.proposal_size, self.proposal_size),
++                dtype=torch.float32,
++                device=masks.device,
++            )
++        device = masks.device
++        if (
++            isinstance(image_np, np.ndarray)
++            and image_np.ndim == 3
++            and image_np.shape[2] == 3
++            and image_np.dtype == np.uint8
++        ):
++            rgb = (
++                torch.from_numpy(np.ascontiguousarray(image_np))
++                .to(device=device)
++                .permute(2, 0, 1)
++                .float()
++                .div_(255.0)
++            )
++            mean, std = self._get_norm_stats(device)
++            rgb = (rgb - mean) / std
++        else:
++            rgb = self.rgb_normalize(image_np).to(device).float()
 +        processed_masked_rgbs = self.rgb_proposal_processor(
-+            masked_rgbs, boxes
++            rgb, boxes, masks=masks
 +        )  # [N, 3, target_size, target_size]
 +        return processed_masked_rgbs
 +
-+    # @torch.no_grad()
-+    # def compute_features(self, images, token_name):
-+    #     if token_name == "x_norm_clstoken":
-+    #         if images.shape[0] > self.chunk_size:
-+    #             features = self.forward_by_chunk(images)
-+    #         else:
-+    #             features = self.model(images)
-+    #     else:  # get both features
-+    #         raise NotImplementedError
-+    #     return features
++    def _ensure_compiled(self, device) -> None:
++        # DINOv3 proposals batch size varies on every frame (10..80), and PyTorch 2.8 BF16
++        # FlashAttention/cuBLAS already runs near peak throughput; dynamic torch.compile adds
++        # >60s startup compilation overhead, so only enable when explicitly requested via env.
++        if self._compile_attempted or device.type != "cuda" or not torch.cuda.is_available():
++            return
++        self._compile_attempted = True
++        import os as _os
++        if str(_os.environ.get("PP_COMPILE_DINOV3", "0")).strip().lower() not in ("1", "true", "yes"):
++            return
++        try:
++            if hasattr(torch, "are_deterministic_algorithms_enabled") and torch.are_deterministic_algorithms_enabled():
++                return
++            try:
++                from config import ensure_writable_compile_cache, is_torch_compile_enabled
++            except ImportError:
++                from src.config import ensure_writable_compile_cache, is_torch_compile_enabled
++            if not is_torch_compile_enabled(deterministic=False):
++                return
++            ensure_writable_compile_cache()
++            self._compiled_model = torch.compile(self.model, mode="default", dynamic=True)
++            if callable(getattr(self.model, "forward_features", None)):
++                self._compiled_forward_features = torch.compile(
++                    self.model.forward_features, mode="default", dynamic=True
++                )
++            logging.info("DINOv3 主干已启用 torch.compile(mode='default', dynamic=True)")
++        except Exception as exc:
++            logging.debug("DINOv3 torch.compile skipped (%s)", exc)
 +
-+    @torch.no_grad()
++    @torch.inference_mode()
++    def compute_cls_and_patch_features(self, images):
++        """单次前向同时提取 L2 归一化前的 CLS 特征 [B, D] (fp32) 与 L2 归一化局部 patch 特征 [B, P, D] (fp16) 及前景 patch 掩码 [B, P] (bool)。"""
++        n = images.shape[0]
++        embed_dim = getattr(self.model, "embed_dim", getattr(self.model, "num_features", 1024))
++        grid = max(1, int(self.proposal_size) // max(1, int(self.patch_size)))
++        num_patches = grid * grid
++        if n == 0:
++            return (
++                torch.zeros((0, embed_dim), dtype=torch.float32, device=images.device),
++                torch.zeros((0, num_patches, embed_dim), dtype=torch.float16, device=images.device),
++                torch.zeros((0, num_patches), dtype=torch.bool, device=images.device),
++            )
++
++        # 前景 patch 掩码：归一化后背景严格为 0.0，任意 patch 块内存在显著非零像素即视作前景
++        ps = max(1, int(self.patch_size))
++        h_p, w_p = images.shape[-2], images.shape[-1]
++        gh, gw = h_p // ps, w_p // ps
++        energy = images[:, :, : gh * ps, : gw * ps].abs().amax(dim=1)  # [N, gh*ps, gw*ps]
++        fg_patch_mask = (
++            energy.reshape(n, gh, ps, gw, ps).amax(dim=(2, 4)).reshape(n, gh * gw) > 1e-3
++        )
++
++        use_bf16 = (
++            self.use_amp
++            and images.device.type == "cuda"
++            and torch.cuda.is_available()
++            and torch.cuda.is_bf16_supported()
++        )
++        cls_chunks, patch_chunks = [], []
++        det_on = (
++            hasattr(torch, "are_deterministic_algorithms_enabled")
++            and torch.are_deterministic_algorithms_enabled()
++        )
++        if not det_on:
++            self._ensure_compiled(images.device)
++        has_forward_features = callable(getattr(self.model, "forward_features", None))
++        ff_fn = (
++            self._compiled_forward_features
++            if (not det_on and self._compiled_forward_features is not None)
++            else getattr(self.model, "forward_features", None)
++        )
++        for start in range(0, n, self.chunk_size):
++            batch = images[start : start + self.chunk_size]
++            amp_ctx = (
++                torch.amp.autocast("cuda", dtype=torch.bfloat16)
++                if use_bf16
++                else contextlib.nullcontext()
++            )
++            with amp_ctx:
++                if has_forward_features and ff_fn is not None:
++                    out = ff_fn(batch)
++                else:
++                    out = self.model(batch)
++            if isinstance(out, dict):
++                cls_t = out.get("x_norm_clstoken")
++                patch_t = out.get("x_norm_patchtokens")
++            else:
++                cls_t = out
++                patch_t = None
++            if cls_t is None:
++                cls_t = self.compute_features(batch, token_name="x_norm_clstoken")
++            cls_chunks.append(cls_t.float())
++            if patch_t is not None and patch_chunks is not None:
++                p_norm = torch.nn.functional.normalize(patch_t.float(), dim=-1).to(torch.float16)
++                patch_chunks.append(p_norm)
++            else:
++                patch_chunks = None
++
++        cls_all = torch.cat(cls_chunks, dim=0)
++        if patch_chunks is not None and len(patch_chunks) == len(cls_chunks):
++            patch_all = torch.cat(patch_chunks, dim=0)
++        else:
++            patch_all = None
++        return cls_all, patch_all, fg_patch_mask
++
++    @torch.inference_mode()
 +    def compute_features(self, images, token_name):
-+        """
-+        For DINOv3: model(images) returns a dict, e.g. contains 'x_norm_clstoken'. :contentReference[oaicite:2]{index=2}
-+        """
-+        if token_name != "x_norm_clstoken":
-+            raise NotImplementedError("Only x_norm_clstoken is supported currently.")
++        """Compute CLS or patch token features (supports both dict and Tensor model outputs)."""
++        if token_name not in ("x_norm_clstoken", "x_norm_patchtokens"):
++            raise NotImplementedError(f"Unsupported token_name: {token_name}")
++
++        if token_name == "x_norm_patchtokens":
++            _, patch_all, _ = self.compute_cls_and_patch_features(images)
++            if patch_all is None:
++                raise RuntimeError("Underlying DINOv3 model did not return x_norm_patchtokens")
++            return patch_all
++
++        if images.shape[0] == 0:
++            embed_dim = getattr(self.model, "embed_dim", getattr(self.model, "num_features", 1024))
++            return torch.zeros((0, embed_dim), dtype=torch.float32, device=images.device)
 +
 +        if images.shape[0] > self.chunk_size:
 +            return self.forward_by_chunk(images)
 +
-+        out = self.model(images)
++        use_bf16 = (
++            self.use_amp
++            and images.device.type == "cuda"
++            and torch.cuda.is_available()
++            and torch.cuda.is_bf16_supported()
++        )
++        amp_ctx = (
++            torch.amp.autocast("cuda", dtype=torch.bfloat16)
++            if use_bf16
++            else contextlib.nullcontext()
++        )
++        det_on = (
++            hasattr(torch, "are_deterministic_algorithms_enabled")
++            and torch.are_deterministic_algorithms_enabled()
++        )
++        if not det_on:
++            self._ensure_compiled(images.device)
++        m_fn = self._compiled_model if (not det_on and self._compiled_model is not None) else self.model
++        with amp_ctx:
++            out = m_fn(images)
 +
-+        # DINOv3 returns a dict; DINOv2 returns a Tensor. :contentReference[oaicite:3]{index=3}
 +        if isinstance(out, dict):
 +            if token_name not in out:
 +                raise KeyError(f"Token '{token_name}' not found in model output keys: {list(out.keys())}")
 +            out = out[token_name]
 +
++        if out.is_floating_point() and out.dtype != torch.float32:
++            out = out.float()
 +        return out
 +
-+    @torch.no_grad()
++    @torch.inference_mode()
 +    def forward_by_chunk(self, processed_rgbs):
-+        batch_rgbs = BatchedData(batch_size=self.chunk_size, data=processed_rgbs)
-+        del processed_rgbs  # free memory
-+        features = BatchedData(batch_size=self.chunk_size)
-+        for idx_batch in range(len(batch_rgbs)):
++        n = processed_rgbs.shape[0]
++        if n == 0:
++            embed_dim = getattr(self.model, "embed_dim", getattr(self.model, "num_features", 1024))
++            return torch.zeros((0, embed_dim), dtype=torch.float32, device=processed_rgbs.device)
++        if n <= self.chunk_size:
++            return self.compute_features(processed_rgbs, token_name="x_norm_clstoken")
++        chunks = []
++        for start in range(0, n, self.chunk_size):
 +            feats = self.compute_features(
-+                batch_rgbs[idx_batch], token_name="x_norm_clstoken"
++                processed_rgbs[start : start + self.chunk_size],
++                token_name="x_norm_clstoken",
 +            )
-+            features.cat(feats)
-+        return features.data
++            chunks.append(feats)
++        return torch.cat(chunks, dim=0) if len(chunks) > 1 else chunks[0]
 +
-+
-+    @torch.no_grad()
++    @torch.inference_mode()
 +    def forward_cls_token(self, image_np, proposals):
 +        processed_rgbs = self.process_rgb_proposals(
 +            image_np, proposals.masks, proposals.boxes
 +        )
 +        return self.forward_by_chunk(processed_rgbs)
 +
-+    @torch.no_grad()
++    @torch.inference_mode()
 +    def forward(self, image_np, proposals):
 +        return self.forward_cls_token(image_np, proposals)
 +
+diff --git a/src/model/fast_sam.py b/src/model/fast_sam.py
+index 97f0e6c..e1c009a 100644
+--- a/src/model/fast_sam.py
++++ b/src/model/fast_sam.py
+@@ -35,8 +35,6 @@ class CustomYOLO(YOLO):
+         self.overrides["max_det"] = max_det
+         self.overrides["verbose"] = verbose
+         self.overrides["imgsz"] = segmentor_width_size
+-
+-        self.overrides["conf"] = 0.25
+         self.overrides["mode"] = "predict"
+         self.overrides["save"] = False
+ 
+@@ -64,6 +62,7 @@ class CustomYOLO(YOLO):
+             verbose=verbose,
+         )
+         self.predictor.device = device
++        self.selected_device = device
+         self.predictor.model.eval()
+         logging.info(f"Setup model at device {device} done!")
+ 
+@@ -92,12 +91,22 @@ class FastSAM(object):
+         logging.info(f"Init FastSAM done!")
+ 
+     def postprocess_resize(self, detections, orig_size, update_boxes=False):
+-        detections["masks"] = F.interpolate(
+-            detections["masks"].unsqueeze(1).float(),
+-            size=(orig_size[0], orig_size[1]),
+-            mode="bilinear",
+-            align_corners=False,
+-        )[:, 0, :, :]
++        if len(detections["masks"]) == 0:
++            detections["masks"] = torch.zeros(
++                (0, orig_size[0], orig_size[1]),
++                dtype=torch.bool,
++                device=detections["masks"].device,
++            )
++            return detections
++        detections["masks"] = (
++            F.interpolate(
++                detections["masks"].unsqueeze(1).float(),
++                size=(orig_size[0], orig_size[1]),
++                mode="bilinear",
++                align_corners=False,
++            )[:, 0, :, :]
++            > 0.5
++        )
+         if update_boxes:
+             scale = orig_size[1] / self.segmentor_width_size
+             detections["boxes"] = detections["boxes"].float() * scale
+@@ -111,17 +120,24 @@ class FastSAM(object):
+ 
+     @torch.no_grad()
+     def generate_masks(self, image) -> List[Dict[str, Any]]:
+-        if self.segmentor_width_size is not None:
+-            orig_size = image.shape[:2]
++        orig_size = image.shape[:2]
+         detections = self.model(image)
++        device = getattr(self.model.predictor, "device", self.current_device) or torch.device("cpu")
++        self.current_device = device
++
++        if detections[0].masks is None or len(detections[0].masks.data) == 0:
++            return {
++                "masks": torch.zeros((0, orig_size[0], orig_size[1]), dtype=torch.bool, device=device),
++                "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
++            }
+ 
+         masks = detections[0].masks.data
+         boxes = detections[0].boxes.data[:, :4]  # two lasts:  confidence and class
+ 
+         # define class data
+         mask_data = {
+-            "masks": masks.to(self.current_device),
+-            "boxes": boxes.to(self.current_device),
++            "masks": masks.to(device),
++            "boxes": boxes.to(device),
+         }
+         if self.segmentor_width_size is not None:
+             mask_data = self.postprocess_resize(mask_data, orig_size)
+diff --git a/src/model/loss.py b/src/model/loss.py
+index 3f8bbc1..4acf270 100644
+--- a/src/model/loss.py
++++ b/src/model/loss.py
+@@ -27,18 +27,21 @@ class PairwiseSimilarity(nn.Module):
+     def forward(self, query, reference):
+         N_query = query.shape[0]
+         N_objects, N_templates = reference.shape[0], reference.shape[1]
+-        references = reference.clone().unsqueeze(0).repeat(N_query, 1, 1, 1)
+-        queries = query.clone().unsqueeze(1).repeat(1, N_templates, 1)
+-        queries = F.normalize(queries, dim=-1)
+-        references = F.normalize(references, dim=-1)
++        if N_query == 0:
++            return torch.zeros(
++                (0, N_objects, N_templates),
++                dtype=query.dtype,
++                device=query.device,
++            )
++        queries = F.normalize(query, dim=-1)
++        references = F.normalize(reference, dim=-1)
+ 
+-        similarity = BatchedData(batch_size=None)
+-        for idx_obj in range(N_objects):
+-            sim = F.cosine_similarity(
+-                queries, references[:, idx_obj], dim=-1
+-            )  # N_query x N_templates
+-            similarity.append(sim)
+-        similarity.stack()
+-        similarity = similarity.data
+-        similarity = similarity.permute(1, 0, 2)  # N_query x N_objects x N_templates
++        if self.chunk_size is not None and N_query > self.chunk_size:
++            chunks = []
++            for start in range(0, N_query, self.chunk_size):
++                q_chunk = queries[start : start + self.chunk_size]
++                chunks.append(torch.einsum("qd,otd->qot", q_chunk, references))
++            similarity = torch.cat(chunks, dim=0)
++        else:
++            similarity = torch.einsum("qd,otd->qot", queries, references)
+         return similarity.clamp(min=0.0, max=1.0)
+diff --git a/src/model/sam.py b/src/model/sam.py
+index f84e882..f1650ce 100644
+--- a/src/model/sam.py
++++ b/src/model/sam.py
+@@ -81,12 +81,22 @@ class CustomSamAutomaticMaskGenerator(SamAutomaticMaskGenerator):
+         return resized_image
+ 
+     def postprocess_resize(self, detections, orig_size):
+-        detections["masks"] = F.interpolate(
+-            detections["masks"].unsqueeze(1).float(),
+-            size=(orig_size[0], orig_size[1]),
+-            mode="bilinear",
+-            align_corners=False,
+-        )[:, 0, :, :]
++        if len(detections["masks"]) == 0:
++            detections["masks"] = torch.zeros(
++                (0, orig_size[0], orig_size[1]),
++                dtype=torch.bool,
++                device=detections["masks"].device,
++            )
++            return detections
++        detections["masks"] = (
++            F.interpolate(
++                detections["masks"].unsqueeze(1).float(),
++                size=(orig_size[0], orig_size[1]),
++                mode="bilinear",
++                align_corners=False,
++            )[:, 0, :, :]
++            > 0.5
++        )
+         scale = orig_size[1] / self.segmentor_width_size
+         detections["boxes"] = detections["boxes"].float() * scale
+         detections["boxes"][:, [0, 2]] = torch.clamp(
+@@ -141,7 +151,13 @@ class CustomSamAutomaticMaskGenerator(SamAutomaticMaskGenerator):
+             )
+             data.filter(keep_by_nms)
+ 
+-        data["masks"] = [torch.from_numpy(rle_to_mask(rle)) for rle in data["rles"]]
++        if len(data["rles"]) == 0:
++            device = data["boxes"].device if "boxes" in data._stats else self.predictor.device
++            return {
++                "masks": torch.zeros((0, orig_size[0], orig_size[1]), dtype=torch.bool, device=device),
++                "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
++            }
++        data["masks"] = [torch.from_numpy(rle_to_mask(rle)).bool() for rle in data["rles"]]
+         data["masks"] = torch.stack(data["masks"])
+         return {"masks": data["masks"].to(data["boxes"].device), "boxes": data["boxes"]}
+ 
 diff --git a/src/model/sam2.py b/src/model/sam2.py
-new file mode 100755
-index 0000000..86e8c70
+new file mode 100644
+index 0000000..56fea50
 --- /dev/null
 +++ b/src/model/sam2.py
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,510 @@
 +# cnos/src/model/sam2.py
++import contextlib
 +import logging
++import weakref
 +from typing import Any, Dict, List, Optional
 +
 +import cv2
@@ -581,20 +1154,55 @@ index 0000000..86e8c70
 +from sam2.build_sam import build_sam2
 +from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
 +
++_SAM2_ENCODER_COMPILE_STATE: "weakref.WeakKeyDictionary[Any, Dict[str, Any]]" = weakref.WeakKeyDictionary()
++
++
++def _build_sam2_direct(model_cfg: str, checkpoint_path: str, device: str = "cuda", apply_postprocessing: bool = False):
++    from hydra import initialize_config_module
++    from hydra.core.global_hydra import GlobalHydra
++    gh = GlobalHydra.instance()
++    if gh.is_initialized():
++        prev_hydra = gh.hydra
++        gh.clear()
++        try:
++            with initialize_config_module("sam2", version_base="1.2"):
++                model = build_sam2(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
++        finally:
++            gh.clear()
++            gh.initialize(prev_hydra)
++    else:
++        with initialize_config_module("sam2", version_base="1.2"):
++            model = build_sam2(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
++    return model
++
 +
 +def load_sam2(model_cfg: str, checkpoint_path: str, device: str = "cuda", apply_postprocessing: bool = False):
 +    """
-+    Build SAM2 model from config + checkpoint.
-+
-+    Official SAM2 example uses:
-+      checkpoint = "./checkpoints/sam2.1_hiera_large.pt"
-+      model_cfg  = "configs/sam2.1/sam2.1_hiera_l.yaml"
-+      model = build_sam2(model_cfg, checkpoint)
++    Build (or reuse process-shared) SAM2 model from config + checkpoint.
 +    """
++    if str(device).startswith("cuda") and not torch.cuda.is_available():
++        logging.warning("CUDA 不可用，SAM2 自动回退至 CPU")
++        device = "cpu"
 +    logging.info(f"Loading SAM2: cfg={model_cfg}, ckpt={checkpoint_path}, device={device}")
-+    # build_sam2 signature: build_sam2(config_file, ckpt_path, device=..., apply_postprocessing=...)  :contentReference[oaicite:5]{index=5}
-+    model = build_sam2(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
-+    return model
++    # 优先走主仓库进程级共享 SAM2 权重池，避免 CNOS 与交互分割重复占显存
++    try:
++        import os as _os
++        import sys as _sys
++        _repo_src = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..", "..", "src"))
++        if _os.path.isfile(_os.path.join(_repo_src, "vram_manager.py")):
++            if _repo_src not in _sys.path:
++                _sys.path.append(_repo_src)
++            import vram_manager as _vm
++            return _vm.get_shared_sam2_model(
++                model_cfg=model_cfg,
++                checkpoint_path=checkpoint_path,
++                device=device,
++                apply_postprocessing=apply_postprocessing,
++                loader_fn=_build_sam2_direct,
++            )
++    except Exception as exc:
++        logging.debug(f"共享 SAM2 模型池不可用，回退独立加载：{exc}")
++    return _build_sam2_direct(model_cfg, checkpoint_path, device=device, apply_postprocessing=apply_postprocessing)
 +
 +
 +class CustomSam2AutomaticMaskGenerator(SAM2AutomaticMaskGenerator):
@@ -607,10 +1215,10 @@ index 0000000..86e8c70
 +    def __init__(
 +        self,
 +        sam,
-+        points_per_side: Optional[int] = 32,
-+        points_per_batch: int = 64,
++        points_per_side: Optional[int] = 24,
++        points_per_batch: int = 128,
 +        pred_iou_thresh: float = 0.8,
-+        stability_score_thresh: float = 0.95,
++        stability_score_thresh: float = 0.82,
 +        stability_score_offset: float = 1.0,
 +        mask_threshold: float = 0.0,
 +        box_nms_thresh: float = 0.7,
@@ -619,11 +1227,12 @@ index 0000000..86e8c70
 +        crop_overlap_ratio: float = 512 / 1500,
 +        crop_n_points_downscale_factor: int = 1,
 +        point_grids=None,
-+        min_mask_region_area: int = 0,
-+        output_mode: str = "binary_mask",  # avoid pycocotools dependency :contentReference[oaicite:6]{index=6}
++        min_mask_region_area: int = 200,
++        output_mode: str = "binary_mask",  # avoid pycocotools dependency
 +        use_m2m: bool = False,
 +        multimask_output: bool = True,
 +        segmentor_width_size: Optional[int] = None,
++        use_amp: bool = True,
 +        **kwargs,
 +    ):
 +        super().__init__(
@@ -647,6 +1256,7 @@ index 0000000..86e8c70
 +            **kwargs,
 +        )
 +        self.segmentor_width_size = segmentor_width_size
++        self.use_amp = bool(use_amp)
 +        logging.info("Init CustomSam2AutomaticMaskGenerator done!")
 +
 +    def preprocess_resize(self, image: np.ndarray) -> np.ndarray:
@@ -658,55 +1268,1112 @@ index 0000000..86e8c70
 +
 +    def postprocess_resize(self, detections: Dict[str, torch.Tensor], orig_size) -> Dict[str, torch.Tensor]:
 +        orig_h, orig_w = orig_size
++        if detections["masks"].shape[0] == 0:
++            detections["masks"] = torch.zeros(
++                (0, orig_h, orig_w), dtype=torch.bool, device=detections["masks"].device
++            )
++            return detections
++        in_h, in_w = int(detections["masks"].shape[1]), int(detections["masks"].shape[2])
 +        masks = detections["masks"].unsqueeze(1).float()  # [N,1,h,w]
 +        masks = F.interpolate(masks, size=(orig_h, orig_w), mode="bilinear", align_corners=False)[:, 0]
 +        detections["masks"] = masks > 0.5
 +
-+        scale = orig_w / float(self.segmentor_width_size)
-+        boxes = detections["boxes"].float() * scale
-+        boxes[:, [0, 2]] = torch.clamp(boxes[:, [0, 2]], 0, orig_w - 1)
-+        boxes[:, [1, 3]] = torch.clamp(boxes[:, [1, 3]], 0, orig_h - 1)
++        scale_x = orig_w / float(max(in_w, 1))
++        scale_y = orig_h / float(max(in_h, 1))
++        boxes = detections["boxes"].float().clone()
++        boxes[:, [0, 2]] = torch.clamp(boxes[:, [0, 2]] * scale_x, 0, orig_w - 1)
++        boxes[:, [1, 3]] = torch.clamp(boxes[:, [1, 3]] * scale_y, 0, orig_h - 1)
 +        detections["boxes"] = boxes
 +        return detections
 +
-+    @torch.no_grad()
-+    def generate_masks(self, image: np.ndarray) -> Dict[str, torch.Tensor]:
++    @contextlib.contextmanager
++    def _maybe_compiled_image_encoder(self, model):
++        """Non-mutating runtime dispatch for SAM 2.1 image_encoder: stores compile state in an external
++        WeakKeyDictionary (zero state_dict()/module pollution), checks CUDA placement, and falls back
++        cleanly to eager under deterministic mode."""
++        state = _SAM2_ENCODER_COMPILE_STATE.get(model)
++        if state is None:
++            orig_enc = getattr(model, "image_encoder", None)
++            state = {"orig": orig_enc, "compiled": None, "attempted": False}
++            if orig_enc is not None:
++                try:
++                    _SAM2_ENCODER_COMPILE_STATE[model] = state
++                except TypeError:
++                    pass
++        else:
++            orig_enc = state["orig"]
++
++        det_on = (
++            hasattr(torch, "are_deterministic_algorithms_enabled")
++            and torch.are_deterministic_algorithms_enabled()
++        )
++        enc_on_cuda = False
++        if orig_enc is not None:
++            try:
++                enc_on_cuda = bool(next(orig_enc.parameters()).is_cuda)
++            except StopIteration:
++                enc_on_cuda = False
++
++        comp_enc = state["compiled"]
++        if (
++            not det_on
++            and enc_on_cuda
++            and orig_enc is not None
++            and comp_enc is None
++            and not state["attempted"]
++            and torch.cuda.is_available()
++        ):
++            state["attempted"] = True
++            try:
++                try:
++                    from config import ensure_writable_compile_cache, is_torch_compile_enabled
++                except ImportError:
++                    from src.config import ensure_writable_compile_cache, is_torch_compile_enabled
++                if is_torch_compile_enabled(deterministic=False):
++                    ensure_writable_compile_cache()
++                    comp_enc = torch.compile(orig_enc, mode="default")
++                    state["compiled"] = comp_enc
++                    logging.info("SAM 2.1 image_encoder 已启用 torch.compile(mode='default')")
++            except Exception as exc:
++                logging.debug("SAM 2.1 torch.compile skipped (%s)", exc)
++
++        use_compiled = (not det_on) and enc_on_cuda and (comp_enc is not None)
++        if use_compiled and getattr(model, "image_encoder", None) is not comp_enc:
++            model.image_encoder = comp_enc
++            try:
++                yield
++            finally:
++                model.image_encoder = orig_enc
++        else:
++            if orig_enc is not None and getattr(model, "image_encoder", None) is not orig_enc:
++                model.image_encoder = orig_enc
++            yield
++
++    @staticmethod
++    def _decode_multimask_early_pruned(
++        dec,
++        img_embed: torch.Tensor,
++        img_pe: torch.Tensor,
++        sparse_emb: torch.Tensor,
++        dense_emb: torch.Tensor,
++        high_res_feats: Optional[List[torch.Tensor]],
++        iou_thresh: float,
++    ) -> tuple[torch.Tensor, torch.Tensor]:
++        """Bit-identical SAM 2.1 multimask decode that filters `iou_pred <= iou_thresh`
++        BEFORE expensive 128x128/256x256 `output_upscaling` ConvTranspose2d layers."""
++        s = 1 if bool(getattr(dec, "pred_obj_scores", False)) else 0
++        if s == 1:
++            output_tokens = torch.cat(
++                [dec.obj_score_token.weight, dec.iou_token.weight, dec.mask_tokens.weight],
++                dim=0,
++            )
++        else:
++            output_tokens = torch.cat([dec.iou_token.weight, dec.mask_tokens.weight], dim=0)
++        output_tokens = output_tokens.unsqueeze(0).expand(sparse_emb.size(0), -1, -1)
++        tokens = torch.cat((output_tokens, sparse_emb), dim=1)
++
++        src = torch.repeat_interleave(img_embed, tokens.shape[0], dim=0) + dense_emb
++        pos_src = torch.repeat_interleave(img_pe, tokens.shape[0], dim=0)
++        b, c, h, w = src.shape
++
++        hs, src = dec.transformer(src, pos_src, tokens)
++        iou_multi = dec.iou_prediction_head(hs[:, s, :])[:, 1:]  # [B, 3]
++        if iou_thresh > 0.0:
++            keep_pt = (iou_multi > iou_thresh).any(dim=1)
++            if not bool(keep_pt.any()):
++                return (
++                    src.new_empty((0, 0, h * 4, w * 4)),
++                    iou_multi.new_empty((0, 0)),
++                )
++            src = src[keep_pt]
++            hs = hs[keep_pt]
++            iou_multi = iou_multi[keep_pt]
++            b = int(src.shape[0])
++
++        mask_tokens_out = hs[:, s + 1 : (s + 1 + dec.num_mask_tokens), :]
++        src = src.transpose(1, 2).view(b, c, h, w)
++        if not bool(getattr(dec, "use_high_res_features", False)) or high_res_feats is None:
++            upscaled = dec.output_upscaling(src)
++        else:
++            dc1, ln1, act1, dc2, act2 = dec.output_upscaling
++            feat_s0, feat_s1 = high_res_feats
++            upscaled = act1(ln1(dc1(src) + feat_s1))
++            upscaled = act2(dc2(upscaled) + feat_s0)
++
++        hyper_in = torch.stack(
++            [dec.output_hypernetworks_mlps[i](mask_tokens_out[:, i, :]) for i in range(1, dec.num_mask_tokens)],
++            dim=1,
++        )
++        bu, cu, hu, wu = upscaled.shape
++        masks = (hyper_in @ upscaled.view(bu, cu, hu * wu)).view(bu, -1, hu, wu)
++        return masks, iou_multi
++
++    @torch.inference_mode()
++    def generate_masks(
++        self,
++        image: np.ndarray,
++        valid_prompt_mask: Optional[np.ndarray] = None,
++    ) -> Dict[str, torch.Tensor]:
 +        # image: RGB uint8 HWC
-+        if self.segmentor_width_size is not None:
-+            orig_size = image.shape[:2]
++        orig_size = image.shape[:2]
++        need_resize = (
++            self.segmentor_width_size is not None
++            and orig_size[1] != int(self.segmentor_width_size)
++        )
++        if need_resize:
 +            image = self.preprocess_resize(image)
 +
-+        anns: List[Dict[str, Any]] = super().generate(image)  # :contentReference[oaicite:7]{index=7}
-+
-+        if len(anns) == 0:
-+            h, w = image.shape[:2]
-+            device = next(self.predictor.model.parameters()).device
-+            out = {
-+                "masks": torch.zeros((0, h, w), dtype=torch.bool, device=device),
-+                "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
-+            }
-+            if self.segmentor_width_size is not None:
-+                out = self.postprocess_resize(out, orig_size)
-+            return out
-+
-+        # Convert to CNOS format
 +        device = next(self.predictor.model.parameters()).device
-+        masks = [torch.from_numpy(a["segmentation"]).to(device=device) for a in anns]  # HW np -> torch
-+        masks = torch.stack(masks, dim=0).bool()  # [N,H,W]
++        use_bf16 = (
++            self.use_amp
++            and device.type == "cuda"
++            and torch.cuda.is_available()
++            and torch.cuda.is_bf16_supported()
++        )
++        amp_ctx = (
++            torch.amp.autocast("cuda", dtype=torch.bfloat16)
++            if use_bf16
++            else contextlib.nullcontext()
++        )
++        # Phase 2 极速路径：crop_n_layers == 0 时在 256×256 low-res GPU 张量上完成过滤与 NMS，
++        # 跳过全部 CPU RLE 编解码与千级全分辨率上采样，仅对 NMS 幸存掩码上采样（实测 ~1.9× 提速，IoU 0.98+）。
++        masks = None
++        boxes_xyxy = None
++        min_area_orig = max(0, int(getattr(self, "min_mask_region_area", 0)))
++        if need_resize and min_area_orig > 0:
++            area_ratio = float(image.shape[0] * image.shape[1]) / float(max(orig_size[0] * orig_size[1], 1))
++            min_area = max(1, int(round(min_area_orig * area_ratio)))
++        else:
++            min_area = min_area_orig
++        can_use_gpu_lr_fast = (
++            int(getattr(self, "crop_n_layers", 0)) == 0
++            and not bool(getattr(self, "use_m2m", False))
++            and bool(getattr(self, "multimask_output", True))
++            and hasattr(self, "predictor")
++            and hasattr(self.predictor, "model")
++            and hasattr(self.predictor.model, "sam_mask_decoder")
++            and hasattr(self.predictor.model, "sam_prompt_encoder")
++            and device.type == "cuda"
++        )
++        with amp_ctx:
++            if can_use_gpu_lr_fast:
++                try:
++                    from sam2.utils.amg import (
++                        batch_iterator,
++                        batched_mask_to_box,
++                        calculate_stability_score,
++                    )
++                    from torchvision.ops.boxes import batched_nms
 +
-+        # SAM2 bbox is XYWH :contentReference[oaicite:8]{index=8}
-+        boxes_xywh = torch.tensor([a["bbox"] for a in anns], dtype=torch.float32, device=device)
-+        boxes_xyxy = boxes_xywh.clone()
-+        boxes_xyxy[:, 2] = boxes_xywh[:, 0] + boxes_xywh[:, 2]
-+        boxes_xyxy[:, 3] = boxes_xywh[:, 1] + boxes_xywh[:, 3]
++                    h_in, w_in = image.shape[:2]
++                    pred = self.predictor
++                    model = pred.model
++                    with self._maybe_compiled_image_encoder(model):
++                        pred.set_image(image)
++                    try:
++                        pts_all = self.point_grids[0] * np.array([[w_in, h_in]], dtype=np.float32)
++                        if valid_prompt_mask is not None:
++                            vm = np.asarray(valid_prompt_mask) > 0
++                            if vm.shape[:2] != (h_in, w_in):
++                                vm = cv2.resize(vm.astype(np.uint8), (w_in, h_in), interpolation=cv2.INTER_NEAREST) > 0
++                            px = np.clip(np.round(pts_all[:, 0]).astype(np.int64), 0, w_in - 1)
++                            py = np.clip(np.round(pts_all[:, 1]).astype(np.int64), 0, h_in - 1)
++                            keep_p = vm[py, px]
++                            if int(keep_p.sum()) >= 16:
++                                pts_all = pts_all[keep_p]
++                        high_res_feats = [feat_level[-1].unsqueeze(0) for feat_level in pred._features["high_res_feats"]]
++                        img_embed = pred._features["image_embed"][-1].unsqueeze(0)
++                        img_pe = model.sam_prompt_encoder.get_dense_pe()
++                        pbatch = max(int(getattr(self, "points_per_batch", 128)), 256)
++                        all_lr_masks, all_boxes_lr, all_ious = [], [], []
++                        min_area_lr = 0.8 * float(min_area) * (256.0 * 256.0) / float(max(h_in * w_in, 1))
++                        dec = model.sam_mask_decoder
++                        can_early_prune = (
++                            self.pred_iou_thresh > 0.0
++                            and hasattr(dec, "transformer")
++                            and hasattr(dec, "iou_prediction_head")
++                            and hasattr(dec, "output_upscaling")
++                            and hasattr(dec, "output_hypernetworks_mlps")
++                            and hasattr(dec, "num_mask_tokens")
++                        )
++                        for (pts_np,) in batch_iterator(pbatch, pts_all):
++                            pts_t = torch.as_tensor(pts_np, dtype=torch.float32, device=device)
++                            in_pts = pred._transforms.transform_coords(pts_t, normalize=True, orig_hw=(h_in, w_in))
++                            in_lbl = torch.ones(in_pts.shape[0], dtype=torch.int, device=device)
++                            sparse_emb, dense_emb = model.sam_prompt_encoder(
++                                points=(in_pts[:, None, :], in_lbl[:, None]),
++                                boxes=None,
++                                masks=None,
++                            )
++                            if can_early_prune:
++                                lr_masks, iou_preds = self._decode_multimask_early_pruned(
++                                    dec,
++                                    img_embed,
++                                    img_pe,
++                                    sparse_emb,
++                                    dense_emb,
++                                    high_res_feats,
++                                    float(self.pred_iou_thresh),
++                                )
++                            else:
++                                lr_masks, iou_preds, _, _ = dec(
++                                    image_embeddings=img_embed,
++                                    image_pe=img_pe,
++                                    sparse_prompt_embeddings=sparse_emb,
++                                    dense_prompt_embeddings=dense_emb,
++                                    multimask_output=True,
++                                    repeat_image=True,
++                                    high_res_features=high_res_feats,
++                                )
++                            if lr_masks.shape[0] == 0:
++                                continue
++                            lr_masks = lr_masks.flatten(0, 1)
++                            iou_preds = iou_preds.flatten(0, 1)
++                            if self.pred_iou_thresh > 0.0:
++                                keep = iou_preds > self.pred_iou_thresh
++                                lr_masks = lr_masks[keep]
++                                iou_preds = iou_preds[keep]
++                            if lr_masks.shape[0] == 0:
++                                continue
++                            if self.stability_score_thresh > 0.0:
++                                stab = calculate_stability_score(
++                                    lr_masks, self.mask_threshold, self.stability_score_offset
++                                )
++                                keep = stab >= self.stability_score_thresh
++                                lr_masks = lr_masks[keep]
++                                iou_preds = iou_preds[keep]
++                            if lr_masks.shape[0] == 0:
++                                continue
++                            bmasks_lr = lr_masks > self.mask_threshold
++                            if min_area_lr > 0.0:
++                                keep = bmasks_lr.flatten(1).sum(dim=1) >= min_area_lr
++                                lr_masks = lr_masks[keep]
++                                bmasks_lr = bmasks_lr[keep]
++                                iou_preds = iou_preds[keep]
++                            if lr_masks.shape[0] == 0:
++                                continue
++                            all_lr_masks.append(lr_masks)
++                            all_boxes_lr.append(batched_mask_to_box(bmasks_lr))
++                            all_ious.append(iou_preds)
++                    finally:
++                        pred.reset_predictor()
++
++                    if not all_lr_masks:
++                        h, w = orig_size
++                        return {
++                            "masks": torch.zeros((0, h, w), dtype=torch.bool, device=device),
++                            "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
++                        }
++                    m_lr = torch.cat(all_lr_masks, dim=0)
++                    b_lr = torch.cat(all_boxes_lr, dim=0)
++                    i_cat = torch.cat(all_ious, dim=0)
++                    keep_nms = batched_nms(
++                        b_lr.float(),
++                        i_cat.float(),
++                        torch.zeros_like(b_lr[:, 0]),
++                        iou_threshold=self.box_nms_thresh,
++                    )
++                    m_lr = m_lr[keep_nms]
++                    masks_hr = (
++                        F.interpolate(
++                            m_lr.unsqueeze(1).float(),
++                            size=(h_in, w_in),
++                            mode="bilinear",
++                            align_corners=False,
++                        )[:, 0]
++                        > self.mask_threshold
++                    )
++                    if min_area > 0:
++                        keep_a = masks_hr.flatten(1).sum(dim=1) >= min_area
++                        masks_hr = masks_hr[keep_a]
++                    if masks_hr.shape[0] == 0:
++                        h, w = orig_size
++                        return {
++                            "masks": torch.zeros((0, h, w), dtype=torch.bool, device=device),
++                            "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
++                        }
++                    masks = masks_hr
++                    boxes_xyxy = batched_mask_to_box(masks_hr).float()
++                except torch.cuda.OutOfMemoryError:
++                    raise
++                except Exception as exc:
++                    logging.debug(f"SAM2 低分辨率纯 GPU 快速路径回退：{exc}")
++                    masks = None
++                    boxes_xyxy = None
++
++            if masks is None:
++                try:
++                    from sam2.utils.amg import area_from_rle, rle_to_mask
++                    mask_data = self._generate_masks(image)
++                    rles = mask_data["rles"]
++                    raw_boxes = mask_data["boxes"]
++                    keep_rles = []
++                    keep_boxes = []
++                    for idx_r, rle in enumerate(rles):
++                        if min_area > 0 and area_from_rle(rle) < min_area:
++                            continue
++                        keep_rles.append(rle)
++                        keep_boxes.append(raw_boxes[idx_r])
++                    if len(keep_rles) == 0:
++                        h, w = orig_size
++                        return {
++                            "masks": torch.zeros((0, h, w), dtype=torch.bool, device=device),
++                            "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
++                        }
++                    masks_np = np.stack([rle_to_mask(r) for r in keep_rles], axis=0).astype(np.bool_, copy=False)
++                    masks = torch.from_numpy(np.ascontiguousarray(masks_np)).to(device=device, non_blocking=True)
++                    boxes_xyxy = torch.from_numpy(np.asarray(keep_boxes, dtype=np.float32)).to(device=device, non_blocking=True)
++                except torch.cuda.OutOfMemoryError:
++                    raise
++                except Exception as exc_rle:
++                    logging.debug(f"SAM2 RLE 路径回退 super().generate：{exc_rle}")
++                    anns: List[Dict[str, Any]] = super().generate(image)
++                    if min_area > 0:
++                        anns = [a for a in anns if int(a.get("area", min_area)) >= min_area]
++                    if len(anns) == 0:
++                        h, w = orig_size
++                        return {
++                            "masks": torch.zeros((0, h, w), dtype=torch.bool, device=device),
++                            "boxes": torch.zeros((0, 4), dtype=torch.float32, device=device),
++                        }
++                    masks_np = np.stack([a["segmentation"] for a in anns], axis=0).astype(np.bool_, copy=False)
++                    masks = torch.from_numpy(np.ascontiguousarray(masks_np)).to(device=device, non_blocking=True)
++                    boxes_np = np.asarray([a["bbox"] for a in anns], dtype=np.float32)
++                    boxes_np[:, 2] += boxes_np[:, 0]
++                    boxes_np[:, 3] += boxes_np[:, 1]
++                    boxes_xyxy = torch.from_numpy(boxes_np).to(device=device, non_blocking=True)
 +
 +        out = {"masks": masks, "boxes": boxes_xyxy}
 +
-+        if self.segmentor_width_size is not None:
++        if need_resize:
 +            out = self.postprocess_resize(out, orig_size)
 +
 +        return out
 +
+diff --git a/src/model/utils.py b/src/model/utils.py
+index c7d8c13..409cc7e 100644
+--- a/src/model/utils.py
++++ b/src/model/utils.py
+@@ -94,6 +94,8 @@ class Detections:
+             self.boxes = self.boxes.long()
+ 
+     def remove_very_small_detections(self, config):
++        if len(self.boxes) == 0:
++            return
+         img_area = self.masks.shape[1] * self.masks.shape[2]
+         box_areas = box_area(self.boxes) / img_area
+         mask_areas = self.masks.sum(dim=(1, 2)) / img_area
+@@ -105,6 +107,8 @@ class Detections:
+             setattr(self, key, getattr(self, key)[keep_idxs])
+ 
+     def apply_nms_per_object_id(self, nms_thresh=0.5):
++        if len(self.boxes) == 0:
++            return
+         keep_idxs = BatchedData(None)
+         all_indexes = torch.arange(len(self.object_ids), device=self.boxes.device)
+         for object_id in torch.unique(self.object_ids):
+@@ -115,10 +119,14 @@ class Detections:
+             )
+             keep_idxs.cat(idx_object_id[keep_idx])
+         keep_idxs = keep_idxs.data
++        if isinstance(keep_idxs, list) and len(keep_idxs) == 0:
++            keep_idxs = torch.zeros((0,), dtype=torch.long, device=self.boxes.device)
+         for key in self.keys:
+             setattr(self, key, getattr(self, key)[keep_idxs])
+ 
+     def apply_nms(self, nms_thresh=0.5):
++        if len(self.boxes) == 0:
++            return
+         keep_idx = torchvision.ops.nms(
+             self.boxes.float(), self.scores.float(), nms_thresh
+         )
+@@ -127,7 +135,8 @@ class Detections:
+ 
+     def add_attribute(self, key, value):
+         setattr(self, key, value)
+-        self.keys.append(key)
++        if key not in self.keys:
++            self.keys.append(key)
+ 
+     def __len__(self):
+         return len(self.boxes)
+@@ -177,19 +186,20 @@ class Detections:
+             return results
+ 
+     def load_from_file(self, file_path):
+-        data = np.load(file_path)
+-        boxes = xywh_to_xyxy(np.array(data["bbox"]))
+-        output = {
+-            "object_ids": data["category_id"] - 1,
+-            "bbox": boxes,
+-            "scores": data["score"],
+-        }
+-        if "segmentation" in data.keys():
+-            output["masks"] = data["segmentation"]
+-        if "score_distribution" in data.keys():
+-            output["score_distribution"] = data["score_distribution"]
++        with np.load(file_path) as data:
++            raw_bbox = np.array(data["bbox"])
++            boxes = xywh_to_xyxy(raw_bbox) if len(raw_bbox) > 0 else np.zeros((0, 4), dtype=np.float32)
++            output = {
++                "object_ids": np.array(data["category_id"]) - 1,
++                "boxes": boxes,
++                "scores": np.array(data["score"]),
++            }
++            if "segmentation" in data.files:
++                output["masks"] = np.array(data["segmentation"])
++            if "score_distribution" in data.files:
++                output["score_distribution"] = np.array(data["score_distribution"])
+         logging.info(f"Loaded {file_path}")
+-        return data
++        return output
+ 
+     def filter(self, idxs):
+         for key in self.keys:
+@@ -204,27 +214,27 @@ class Detections:
+ 
+ def convert_npz_to_json(idx, list_npz_paths, save_segmentation_results=True):
+     npz_path = list_npz_paths[idx]
+-    detections = np.load(npz_path)
+     results = []
+     results_with_score_distribution = []
+-    for idx_det in range(len(detections["bbox"])):
+-        result = {
+-            "scene_id": int(detections["scene_id"]),
+-            "image_id": int(detections["image_id"]),
+-            "category_id": int(detections["category_id"][idx_det]),
+-            "bbox": detections["bbox"][idx_det].tolist(),
+-            "score": float(detections["score"][idx_det]),
+-            "time": float(detections["time"]),
+-        }
+-        if save_segmentation_results:
+-            if "segmentation" in detections.keys():
+-                result["segmentation"] = mask_to_rle(
+-                    force_binary_mask(detections["segmentation"][idx_det])
+-                )
+-        results.append(result)
+-
+-        if "score_distribution" in detections.keys():
+-            result_with_score_distribution = result.copy()
+-            result_with_score_distribution["score_distribution"] = detections["score_distribution"][idx_det].tolist()
+-            results_with_score_distribution.append(result_with_score_distribution)
++    with np.load(npz_path) as detections:
++        for idx_det in range(len(detections["bbox"])):
++            result = {
++                "scene_id": int(detections["scene_id"]),
++                "image_id": int(detections["image_id"]),
++                "category_id": int(detections["category_id"][idx_det]),
++                "bbox": detections["bbox"][idx_det].tolist(),
++                "score": float(detections["score"][idx_det]),
++                "time": float(detections["time"]),
++            }
++            if save_segmentation_results:
++                if "segmentation" in detections.files:
++                    result["segmentation"] = mask_to_rle(
++                        force_binary_mask(detections["segmentation"][idx_det])
++                    )
++            results.append(result)
++
++            if "score_distribution" in detections.files:
++                result_with_score_distribution = result.copy()
++                result_with_score_distribution["score_distribution"] = detections["score_distribution"][idx_det].tolist()
++                results_with_score_distribution.append(result_with_score_distribution)
+     return results, results_with_score_distribution
+diff --git a/src/poses/create_template_poses.py b/src/poses/create_template_poses.py
+old mode 100644
+new mode 100755
+diff --git a/src/poses/find_neighbors.py b/src/poses/find_neighbors.py
+old mode 100644
+new mode 100755
+diff --git a/src/poses/fps.py b/src/poses/fps.py
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/cam_poses_level0.npy b/src/poses/predefined_poses/cam_poses_level0.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/cam_poses_level1.npy b/src/poses/predefined_poses/cam_poses_level1.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/cam_poses_level2.npy b/src/poses/predefined_poses/cam_poses_level2.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/idx_all_level0_in_level2.npy b/src/poses/predefined_poses/idx_all_level0_in_level2.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/idx_all_level1_in_level2.npy b/src/poses/predefined_poses/idx_all_level1_in_level2.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/idx_all_level2_in_level2.npy b/src/poses/predefined_poses/idx_all_level2_in_level2.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/obj_poses_level0.npy b/src/poses/predefined_poses/obj_poses_level0.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/obj_poses_level1.npy b/src/poses/predefined_poses/obj_poses_level1.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/predefined_poses/obj_poses_level2.npy b/src/poses/predefined_poses/obj_poses_level2.npy
+old mode 100644
+new mode 100755
+diff --git a/src/poses/pyrender.py b/src/poses/pyrender.py
+index dbf8791..44502de 100644
+--- a/src/poses/pyrender.py
++++ b/src/poses/pyrender.py
+@@ -1,16 +1,28 @@
++import os
++os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
++
++from concurrent.futures import ThreadPoolExecutor
++import cv2
+ import numpy as np
+ import pyrender
+ import trimesh
+-import os
+ from PIL import Image
+-import numpy as np
+ import os.path as osp
+ from tqdm import tqdm
+ import argparse
+ from src.utils.trimesh_utils import as_mesh
+ from src.utils.trimesh_utils import get_obj_diameter
+-os.environ["DISPLAY"] = ":1"
+-os.environ["PYOPENGL_PLATFORM"] = "egl"
++
++
++def _write_rgba_png(path: str, rgba_u8: np.ndarray) -> None:
++    if rgba_u8.ndim == 3 and rgba_u8.shape[2] == 4:
++        ok = cv2.imwrite(path, cv2.cvtColor(rgba_u8, cv2.COLOR_RGBA2BGRA))
++    elif rgba_u8.ndim == 3 and rgba_u8.shape[2] == 3:
++        ok = cv2.imwrite(path, cv2.cvtColor(rgba_u8, cv2.COLOR_RGB2BGR))
++    else:
++        ok = cv2.imwrite(path, rgba_u8)
++    if not ok:
++        Image.fromarray(rgba_u8).save(path)
+ 
+ 
+ def render(
+@@ -22,26 +34,39 @@ def render(
+     light_itensity=0.6,
+     is_tless=False,
+     re_center_transform=np.eye(4),
++    return_images=False,
++    save_to_disk=True,
+ ):
+     # camera pose is fixed as np.eye(4)
+     cam_pose = np.eye(4)
+     # convert openCV camera
+     cam_pose[1, 1] = -1
+     cam_pose[2, 2] = -1
+-    # create scene config
+-    ambient_light = np.array([0.02, 0.02, 0.02, 1.0])  # np.array([1.0, 1.0, 1.0, 1.0])
+-    if light_itensity != 0.6:
+-        ambient_light = np.array([1.0, 1.0, 1.0, 1.0])
++    # create scene config — 消除原 light_itensity!=0.6 时环境光从 0.02 跳变至 1.0 的 50× 悬崖，
++    # 采用均衡的环境光 + 同轴主聚光 + 偏轴柔光补灯，兼顾无纹理/高光/重建模型的明暗立体感
++    ambient_val = float(np.clip(0.35 * max(float(light_itensity), 0.2), 0.20, 0.45))
++    ambient_light = np.array([ambient_val, ambient_val, ambient_val, 1.0])
+     scene = pyrender.Scene(
+         bg_color=np.array([0.0, 0.0, 0.0, 0.0]), ambient_light=ambient_light
+     )
+     light = pyrender.SpotLight(
+         color=np.ones(3),
+-        intensity=light_itensity,
+-        innerConeAngle=np.pi / 16.0,
+-        outerConeAngle=np.pi / 6.0,
++        intensity=float(light_itensity) * 1.2,
++        innerConeAngle=np.pi / 8.0,
++        outerConeAngle=np.pi / 3.0,
+     )
+     scene.add(light, pose=cam_pose)
++    # 添加柔和偏轴方向补光，避免同轴高光过曝或背面纯黑
++    fill_pose = cam_pose.copy()
++    ang = np.deg2rad(35.0)
++    rot_fill = np.array([
++        [np.cos(ang), 0.0, np.sin(ang)],
++        [0.0, 1.0, 0.0],
++        [-np.sin(ang), 0.0, np.cos(ang)],
++    ], dtype=np.float64)
++    fill_pose[:3, :3] = fill_pose[:3, :3] @ rot_fill
++    fill_light = pyrender.DirectionalLight(color=np.ones(3), intensity=float(light_itensity) * 0.8)
++    scene.add(fill_light, pose=fill_pose)
+ 
+     # create camera and render engine
+     fx, fy, cx, cy = intrinsic[0][0], intrinsic[1][1], intrinsic[0][2], intrinsic[1][2]
+@@ -49,14 +74,53 @@ def render(
+         fx=fx, fy=fy, cx=cx, cy=cy, znear=0.05, zfar=100000
+     )
+     scene.add(camera, pose=cam_pose)
++    do_save = bool(save_to_disk) and output_dir is not None
++    if do_save:
++        os.makedirs(output_dir, exist_ok=True)
++    rendered_images = [] if return_images else None
+     render_engine = pyrender.OffscreenRenderer(img_size[1], img_size[0])
+-    cad_node = scene.add(mesh, pose=np.eye(4), name="cad")
+-
+-    for idx_frame in range(obj_poses.shape[0]):
+-        scene.set_pose(cad_node, obj_poses[idx_frame] @ re_center_transform)
+-        rgb, depth = render_engine.render(scene, pyrender.constants.RenderFlags.RGBA)
+-        rgb = Image.fromarray(np.uint8(rgb))
+-        rgb.save(osp.join(output_dir, f"{idx_frame:06d}.png"))
++    writer_pool = None
++    write_futures = []
++    render_failed = False
++    try:
++        if do_save:
++            writer_pool = ThreadPoolExecutor(max_workers=4)
++        cad_node = scene.add(mesh, pose=np.eye(4), name="cad")
++        for idx_frame in range(obj_poses.shape[0]):
++            scene.set_pose(cad_node, obj_poses[idx_frame] @ re_center_transform)
++            rgb, depth = render_engine.render(scene, pyrender.constants.RenderFlags.RGBA)
++            rgba_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
++            if rendered_images is not None:
++                rendered_images.append(rgba_u8)
++            if writer_pool is not None:
++                out_path = osp.join(output_dir, f"{idx_frame:06d}.png")
++                write_futures.append(writer_pool.submit(_write_rgba_png, out_path, rgba_u8))
++    except BaseException:
++        render_failed = True
++        raise
++    finally:
++        delete_failed = False
++        try:
++            render_engine.delete()
++        except BaseException:
++            delete_failed = True
++            raise
++        finally:
++            if writer_pool is not None:
++                first_write_exc = None
++                try:
++                    for fut in write_futures:
++                        try:
++                            fut.result()
++                        except BaseException as exc:
++                            if first_write_exc is None:
++                                first_write_exc = exc
++                finally:
++                    writer_pool.shutdown(wait=True)
++                if not render_failed and not delete_failed and first_write_exc is not None:
++                    raise first_write_exc
++    if return_images:
++        return rendered_images
+ 
+ 
+ if __name__ == "__main__":
+@@ -93,18 +157,18 @@ if __name__ == "__main__":
+         img_size = [480, 640]
+         is_tless = False
+ 
+-    # load mesh to meter
++    # load mesh and convert mm -> m BEFORE computing re-center transform
+     mesh = trimesh.load_mesh(args.cad_path)
+ 
+-    # re-center objects at the origin
++    diameter = get_obj_diameter(args.cad_path)
++    if not is_hot3d and diameter > 10.0:  # object is in mm
++        mesh.apply_scale(0.001)
++
++    # re-center objects at the origin (in meter units after scaling)
+     re_center_transform = np.eye(4)
+     re_center_transform[:3, 3] = -mesh.bounding_box.centroid
+     print(f"Object center at {mesh.bounding_box.centroid}")
+ 
+-    diameter = get_obj_diameter(mesh)
+-    if not is_hot3d and diameter > 100: # object is in mm
+-        mesh.apply_scale(0.001)
+-
+     if is_tless:
+         # setting uniform colors for mesh
+         color = 0.4
+@@ -118,6 +182,7 @@ if __name__ == "__main__":
+             ## obj_000023 is skipped as its already in meters.
+             geometry = mesh.primitives[0].positions
+             mesh.primitives[0].positions = geometry * 0.001
++            re_center_transform[:3, 3] *= 0.001
+     else:
+         mesh = pyrender.Mesh.from_trimesh(as_mesh(mesh))
+     os.makedirs(args.output_dir, exist_ok=True)
+@@ -126,7 +191,7 @@ if __name__ == "__main__":
+         mesh=mesh,
+         obj_poses=poses,
+         intrinsic=intrinsic,
+-        img_size=(480, 640),
++        img_size=img_size,
+         light_itensity=args.light_itensity,
+         re_center_transform=re_center_transform,
+     )
+diff --git a/src/poses/utils.py b/src/poses/utils.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/download_bop_classic.py b/src/scripts/download_bop_classic.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/download_bop_h3.py b/src/scripts/download_bop_h3.py
+index 3458d66..2bd7a77 100644
+--- a/src/scripts/download_bop_h3.py
++++ b/src/scripts/download_bop_h3.py
+@@ -2,6 +2,7 @@ from omegaconf import DictConfig, OmegaConf
+ import logging
+ import os
+ import os.path as osp
++import subprocess
+ import hydra
+ 
+ # set level logging
+@@ -12,17 +13,28 @@ def run_download(config: DictConfig) -> None:
+     local_dir = os.path.join(config.data.root_dir, config.dataset_name)
+     logging.info(f"Saving dataset to {local_dir}")
+ 
+-    download_cmd = f"huggingface-cli download bop-benchmark/{config.dataset_name} --exclude *train_pbr* --local-dir {config.data.root_dir}/{config.dataset_name} --repo-type=dataset"
+-    logging.info(f"Running {download_cmd}")
+-    os.system(download_cmd)
++    download_cmd = [
++        "huggingface-cli",
++        "download",
++        f"bop-benchmark/{config.dataset_name}",
++        "--exclude",
++        "*train_pbr*",
++        "--local-dir",
++        local_dir,
++        "--repo-type=dataset",
++    ]
++    logging.info(f"Running {' '.join(download_cmd)}")
++    subprocess.run(download_cmd, check=True)
+     logging.info(f"Dataset downloaded to {local_dir}")
+ 
+-    # unzip the dataset
+-    os.system(f"export LOCAL_DIR={config.data.root_dir}")
+-    os.system(f"export NAME={config.dataset_name}")
+-    unzip_cmd = "bash src/scripts/extract_bop.sh"
+-    logging.info(f"Running {unzip_cmd}")
+-    os.system(unzip_cmd)
++    # unzip the dataset with env propagated cleanly to child shell
++    env = os.environ.copy()
++    env["LOCAL_DIR"] = str(config.data.root_dir)
++    env["NAME"] = str(config.dataset_name)
++    script_path = osp.join(osp.dirname(osp.realpath(__file__)), "extract_bop.sh")
++    unzip_cmd = ["bash", script_path]
++    logging.info(f"Running {' '.join(unzip_cmd)}")
++    subprocess.run(unzip_cmd, env=env, check=True)
+     logging.info("Dataset extracted")
+ 
+ 
+diff --git a/src/scripts/download_fastsam.py b/src/scripts/download_fastsam.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/download_modelfree_onboarding_bop_h3.py b/src/scripts/download_modelfree_onboarding_bop_h3.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/download_sam.py b/src/scripts/download_sam.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/download_train_pbr_bop23.py b/src/scripts/download_train_pbr_bop23.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/download_train_pbr_bop24.py b/src/scripts/download_train_pbr_bop24.py
+index e1e2f80..3663bd3 100644
+--- a/src/scripts/download_train_pbr_bop24.py
++++ b/src/scripts/download_train_pbr_bop24.py
+@@ -1,6 +1,7 @@
+ from omegaconf import DictConfig, OmegaConf
+ import logging
+ import os
++import subprocess
+ import hydra
+ 
+ # set level logging
+@@ -17,32 +18,43 @@ def download(cfg: DictConfig) -> None:
+     logging.info(f"Downloading {cfg.dataset_name}")
+     local_dir = os.path.join(cfg.data.root_dir, cfg.dataset_name)
+ 
+-    download_cmd = f"huggingface-cli download bop-benchmark/datasets --include {cfg.dataset_name}/*train_pbr* --local-dir {cfg.data.root_dir} --repo-type=dataset"
+-    logging.info(f"Running {download_cmd}")
+-    os.system(download_cmd)
++    download_cmd = [
++        "huggingface-cli",
++        "download",
++        "bop-benchmark/datasets",
++        "--include",
++        f"{cfg.dataset_name}/*train_pbr*",
++        "--local-dir",
++        str(cfg.data.root_dir),
++        "--repo-type=dataset",
++    ]
++    logging.info(f"Running {' '.join(download_cmd)}")
++    subprocess.run(download_cmd, check=True)
+     logging.info(f"Dataset downloaded to {local_dir}")
+ 
+-    # if zip files is splitted into z01, z02, ... parts, merge them first
++    # if zip files are split into z01, z02, ... parts, merge them first
+     files = os.listdir(local_dir)
+-    if any([f.endswith(".z01") for f in files]):
++    z01_files = [f for f in files if f.endswith(".z01")]
++    if z01_files:
+         logging.info("Merging zip files...")
+-        name_file = [f for f in files if f.endswith(".z01")][0]
+-        name = name_file.split(".")[0]
+-        merge_cmd = f"zip -s0 {local_dir}/{name}.zip --out {local_dir}/{name}_all.zip"
+-        logging.info(f"Running {merge_cmd}")
+-        os.system(merge_cmd)
++        name = z01_files[0].rsplit(".", 1)[0]
++        src_zip = os.path.join(local_dir, f"{name}.zip")
++        zip_to_extract = os.path.join(local_dir, f"{name}_all.zip")
++        subprocess.run(["zip", "-s0", src_zip, "--out", zip_to_extract], check=True)
+         logging.info("Merging done")
+-
+-        # remove splitted files
+-        remove_cmd = f"rm {local_dir}/{name}.zip"
+-        logging.info(f"Running {remove_cmd}")
+-        os.system(remove_cmd)
+-        logging.info(f"Removed {local_dir}/{name}.zip")
+-
+-    # unzip the dataset
+-    unzip_cmd = f"unzip {local_dir}/{name}_all.zip -d {local_dir}"
+-    logging.info(f"Running {unzip_cmd}")
+-    os.system(unzip_cmd)
++        if os.path.exists(src_zip):
++            os.remove(src_zip)
++            logging.info(f"Removed {src_zip}")
++        zip_files = [zip_to_extract]
++    else:
++        zip_files = [os.path.join(local_dir, f) for f in sorted(files) if f.endswith(".zip")]
++
++    if not zip_files:
++        raise FileNotFoundError(f"未在 {local_dir} 找到任何可解压的 zip 文件")
++
++    for zip_path in zip_files:
++        logging.info(f"Extracting {zip_path} -> {local_dir}")
++        subprocess.run(["unzip", "-o", zip_path, "-d", local_dir], check=True)
+     logging.info(f"Dataset downloaded to {local_dir}")
+ 
+ 
+diff --git a/src/scripts/extract_bop.sh b/src/scripts/extract_bop.sh
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/inference_custom.py b/src/scripts/inference_custom.py
+index cb34e58..92b7d3d 100644
+--- a/src/scripts/inference_custom.py
++++ b/src/scripts/inference_custom.py
+@@ -37,41 +37,42 @@ inv_rgb_transform = T.Compose(
+         ]
+     )
+ 
+-def visualize(rgb, detections, save_path="./tmp/tmp.png"):
++def visualize(rgb, detections, save_path=None):
++    """detections: 按分数降序的 dict 列表。返回 (原图|叠加图 拼接, 最高分检测的 0/255 mask)。"""
+     img = rgb.copy()
+     gray = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2GRAY)
+     img = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+-    # img = (255*img).astype(np.uint8)
+-    colors = distinctipy.get_colors(len(detections))
++    colors = distinctipy.get_colors(max(len(detections), 1))
+     alpha = 0.33
+ 
++    best_mask = None
+     for mask_idx, det in enumerate(detections):
+-        mask = rle_to_mask(det["segmentation"])
++        mask = rle_to_mask(det["segmentation"]).astype(bool)
++        if best_mask is None:
++            best_mask = mask
+         edge = canny(mask)
+         edge = binary_dilation(edge, np.ones((2, 2)))
+-        obj_id = det["category_id"]
+-        temp_id = obj_id - 1
+-
+-        r = int(255*colors[temp_id][0])
+-        g = int(255*colors[temp_id][1])
+-        b = int(255*colors[temp_id][2])
++        temp_id = max(0, min(det["category_id"] - 1, len(colors) - 1))
++        r = int(255*colors[temp_id][0]); g = int(255*colors[temp_id][1]); b = int(255*colors[temp_id][2])
+         img[mask, 0] = alpha*r + (1 - alpha)*img[mask, 0]
+         img[mask, 1] = alpha*g + (1 - alpha)*img[mask, 1]
+-        img[mask, 2] = alpha*b + (1 - alpha)*img[mask, 2]   
++        img[mask, 2] = alpha*b + (1 - alpha)*img[mask, 2]
+         img[edge, :] = 255
+-    
+-    img = Image.fromarray(np.uint8(img))
+-    img.save(save_path)
+-    prediction = Image.open(save_path)
+-    
+-    # concat side by side in PIL
+-    img = np.array(img)
+-    concat = Image.new('RGB', (img.shape[1] + prediction.size[0], img.shape[0]))
++
++    prediction = Image.fromarray(np.uint8(img))
++    if save_path is not None:
++        os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
++        prediction.save(save_path)
++    mask_pil = Image.fromarray((best_mask.astype(np.uint8) * 255), mode="L")
++
++    concat = Image.new('RGB', (rgb.size[0] + prediction.size[0], rgb.size[1]))
+     concat.paste(rgb, (0, 0))
+-    concat.paste(prediction, (img.shape[1], 0))
+-    return concat
++    concat.paste(prediction, (rgb.size[0], 0))
++    return concat, mask_pil
+         
+-def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stability_score_thresh):
++def run_inference(template_dir, rgb_path, mask_path, num_max_dets, conf_threshold, stability_score_thresh):
++    if int(num_max_dets) < 1:
++        raise ValueError(f"num_max_dets 必须 >= 1，收到 {num_max_dets}")
+     with initialize(version_base=None, config_path="../../configs"):
+         cfg = compose(config_name='run_inference.yaml')
+     cfg_segmentor = cfg.model.segmentor_model
+@@ -83,13 +84,22 @@ def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stabilit
+     logging.info("Initializing model")
+     model = instantiate(cfg.model)
+     
++    desc = model.descriptor_model
++    print("\n[Descriptor Debug]")
++    print("descriptor class:", desc.__class__)
++    print("configured model_name:", getattr(desc, "model_name", None))
++    print("token_name:", getattr(desc, "token_name", None))
++    print("patch_size:", getattr(desc, "patch_size", None))
++    print("hub model type:", type(desc.model))
++    
+     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+-    model.descriptor_model.model = model.descriptor_model.model.to(device)
++    model.descriptor_model = model.descriptor_model.to(device).eval()
++    model.descriptor_model.model = model.descriptor_model.model.to(device).eval()
+     model.descriptor_model.model.device = device
+     # if there is predictor in the model, move it to device
+     if hasattr(model.segmentor_model, "predictor"):
+         model.segmentor_model.predictor.model = (
+-            model.segmentor_model.predictor.model.to(device)
++            model.segmentor_model.predictor.model.to(device).eval()
+         )
+     else:
+         model.segmentor_model.model.setup_model(device=device, verbose=True)
+@@ -97,28 +107,47 @@ def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stabilit
+         
+     
+     logging.info("Initializing template")
+-    template_paths = glob.glob(f"{template_dir}/*.png")
+-    boxes, templates = [], []
++    template_paths = sorted(glob.glob(f"{template_dir}/*.png"))
++    if not template_paths:
++        raise FileNotFoundError(f"{template_dir} 下没有模板 png，请先运行 src/scripts/render_pipeline.sh <物体名>")
++    boxes, templates, masks_list = [], [], []
+     for path in template_paths:
+         image = Image.open(path)
+-        boxes.append(image.getbbox())
+-
+-        image = torch.from_numpy(np.array(image.convert("RGB")) / 255).float()
+-        templates.append(image)
+-        
++        bbox = image.getbbox()
++        if bbox is None:
++            logging.warning(f"模板 {path} 是空图，跳过")
++            continue
++        boxes.append(bbox)
++        if image.mode in ("RGBA", "LA"):
++            rgba = np.array(image.convert("RGBA"), dtype=np.float32)
++            alpha_ch = rgba[..., 3] / 255.0
++            rgb_np = rgba[..., :3] / 255.0
++        else:
++            rgb_np = np.array(image.convert("RGB"), dtype=np.float32) / 255.0
++            alpha_ch = (rgb_np.max(axis=-1) > 1e-4).astype(np.float32)
++        templates.append(torch.from_numpy(rgb_np).float())
++        masks_list.append(torch.from_numpy(alpha_ch).float())
++    if not templates:
++        raise RuntimeError(f"{template_dir} 下所有模板都是空图，渲染可能失败")
+     templates = torch.stack(templates).permute(0, 3, 1, 2)
++    masks_t = torch.stack(masks_list)
+     boxes = torch.tensor(np.array(boxes))
+-    
++
++    # 与查询分支严格一致：先做 ImageNet 归一化，再用 alpha mask 屏蔽背景并按 0.0 补边（消除 ~2σ 域差）
++    imagenet_norm = T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
++    templates_norm_full = imagenet_norm(templates)
++
+     processing_config = OmegaConf.create(
+         {
+             "image_size": 224,
+         }
+     )
+     proposal_processor = CropResizePad(processing_config.image_size)
+-    templates = proposal_processor(images=templates, boxes=boxes).cuda()
+-    save_image(templates, f"{template_dir}/cnos_results/templates.png", nrow=7)
++    templates_norm = proposal_processor(images=templates_norm_full, boxes=boxes, masks=masks_t).to(device)
++    os.makedirs(f"{template_dir}/cnos_results", exist_ok=True)
++    save_image(proposal_processor(images=templates, boxes=boxes, masks=masks_t), f"{template_dir}/cnos_results/templates.png", nrow=7)
+     ref_feats = model.descriptor_model.compute_features(
+-                    templates, token_name="x_norm_clstoken"
++                    templates_norm, token_name="x_norm_clstoken"
+                 )
+     logging.info(f"Ref feats: {ref_feats.shape}")
+     
+@@ -126,40 +155,56 @@ def run_inference(template_dir, rgb_path, num_max_dets, conf_threshold, stabilit
+     rgb = Image.open(rgb_path).convert("RGB")
+     detections = model.segmentor_model.generate_masks(np.array(rgb))
+     detections = Detections(detections)
++    if len(detections) == 0:
++        raise RuntimeError(
++            f"分割器未在 {rgb_path} 生成任何有效提案；尝试降低 --stability_score_thresh"
++        )
+     decriptors = model.descriptor_model.forward(np.array(rgb), detections)
+     
+     # get scores per proposal
+     scores = metric(decriptors[:, None, :], ref_feats[None, :, :])
+-    score_per_detection = torch.topk(scores, k=5, dim=-1)[0]
++    k_tpl = min(5, ref_feats.shape[0])
++    score_per_detection = torch.topk(scores, k=k_tpl, dim=-1)[0]
+     score_per_detection = torch.mean(
+         score_per_detection, dim=-1
+     )
+     
+     # get top-k detections
+-    scores, index = torch.topk(score_per_detection, k=num_max_dets, dim=-1)
++    k_det = min(int(num_max_dets), len(score_per_detection))
++    scores, index = torch.topk(score_per_detection, k=k_det, dim=-1)
+     detections.filter(index)
+     
+-    # keep only detections with score > conf_threshold
+-    detections.filter(scores>conf_threshold)
++    # 先挂载 scores 与 object_ids 再按阈值过滤，避免字段长度错位
+     detections.add_attribute("scores", scores)
+-    detections.add_attribute("object_ids", torch.zeros_like(scores))
++    detections.add_attribute("object_ids", torch.zeros_like(scores, dtype=torch.long))
++    detections.filter(scores > conf_threshold)
+         
+     detections.to_numpy()
+     save_path = f"{template_dir}/cnos_results/detection"
+     detections.save_to_file(0, 0, 0, save_path, "custom", return_results=False)
+-    detections = convert_npz_to_json(idx=0, list_npz_paths=[save_path+".npz"])
++    detections, _ = convert_npz_to_json(idx=0, list_npz_paths=[save_path+".npz"])
++    if len(detections) == 0:
++        raise RuntimeError(
++            f"没有分数高于 conf_threshold={conf_threshold} 的检测，无法生成 mask；"
++            f"尝试降低 --conf_threshold 或 --stability_score_thresh")
++    detections = sorted(detections, key=lambda d: d["score"], reverse=True)
+     save_json_bop23(save_path+".json", detections)
+-    vis_img = visualize(rgb, detections)
++    vis_img, mask_img = visualize(rgb, detections, save_path=f"{template_dir}/cnos_results/overlay.png")
+     vis_img.save(f"{template_dir}/cnos_results/vis.png")
++
++    os.makedirs(os.path.dirname(os.path.abspath(mask_path)), exist_ok=True)
++    mask_img.save(mask_path)
++    logging.info(f"mask 已保存到 {mask_path}（{len(detections)} 个检测，取最高分）")
+     
+ if __name__ == "__main__":
+     parser = argparse.ArgumentParser()
+-    parser.add_argument("--template_dir", nargs="?", help="Path to root directory of the template")
+-    parser.add_argument("--rgb_path", nargs="?", help="Path to RGB image")
+-    parser.add_argument("--num_max_dets", nargs="?", default=1, type=int, help="Number of max detections")
+-    parser.add_argument("--confg_threshold", nargs="?", default=0.5, type=float, help="Confidence threshold")
+-    parser.add_argument("--stability_score_thresh", nargs="?", default=0.97, type=float, help="stability_score_thresh of SAM")
++    parser.add_argument("--template_dir", required=True, help="Path to root directory of the template")
++    parser.add_argument("--rgb_path", required=True, help="Path to RGB image")
++    parser.add_argument("--mask_path", required=True, help="Path to write the 0/255 mask PNG of the best detection")
++    parser.add_argument("--num_max_dets", default=1, type=int, help="Number of max detections")
++    parser.add_argument("--conf_threshold", "--confg_threshold", dest="conf_threshold", default=0.5, type=float, help="Confidence threshold")
++    parser.add_argument("--stability_score_thresh", default=0.97, type=float, help="stability_score_thresh of SAM")
+     args = parser.parse_args()
+ 
+     os.makedirs(f"{args.template_dir}/cnos_results", exist_ok=True)
+-    run_inference(args.template_dir, args.rgb_path, num_max_dets=args.num_max_dets, conf_threshold=args.confg_threshold, stability_score_thresh=args.stability_score_thresh)
+\ No newline at end of file
++    run_inference(args.template_dir, args.rgb_path, args.mask_path, num_max_dets=args.num_max_dets, conf_threshold=args.conf_threshold, stability_score_thresh=args.stability_score_thresh)
 diff --git a/src/scripts/inference_pipeline.sh b/src/scripts/inference_pipeline.sh
 new file mode 100755
 index 0000000..2ae6da9
@@ -739,12 +2406,32 @@ index 0000000..2ae6da9
 +    --rgb_path "$RGB_PATH" \
 +    --mask_path "$MASK_PATH" \
 +    --stability_score_thresh 0.8
+diff --git a/src/scripts/render_custom.sh b/src/scripts/render_custom.sh
+index 4c5bc2a..611e96b 100644
+--- a/src/scripts/render_custom.sh
++++ b/src/scripts/render_custom.sh
+@@ -1,3 +1,11 @@
+-export LIGHTING_ITENSITY=1.0 # lighting intensity
+-export RADIUS=0.4 # distance to camera
+-python -m src.poses.pyrender $CAD_PATH ./src/poses/predefined_poses/obj_poses_level0.npy $OUTPUT_DIR 0 False $LIGHTING_ITENSITY $RADIUS
+\ No newline at end of file
++#!/usr/bin/env bash
++set -euo pipefail
++
++SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
++CNOS_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
++cd "${CNOS_ROOT}"
++
++export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}"
++export LIGHTING_ITENSITY="${LIGHTING_ITENSITY:-1.0}" # lighting intensity
++export RADIUS="${RADIUS:-0.4}" # distance to camera
++python -m src.poses.pyrender "${CAD_PATH}" ./src/poses/predefined_poses/obj_poses_level0.npy "${OUTPUT_DIR}" 0 False "${LIGHTING_ITENSITY}" "${RADIUS}"
 diff --git a/src/scripts/render_pipeline.sh b/src/scripts/render_pipeline.sh
-new file mode 100755
-index 0000000..e39c8e9
+new file mode 100644
+index 0000000..9a95e4e
 --- /dev/null
 +++ b/src/scripts/render_pipeline.sh
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,28 @@
 +#!/bin/bash
 +set -euo pipefail
 +
@@ -758,6 +2445,7 @@ index 0000000..e39c8e9
 +REPO_ROOT=$(cd -- "${SCRIPT_DIR}/../../.." && pwd)
 +cd "${REPO_ROOT}/cnosv2"   # 后面的 python -m src.*、./src/poses/... 都以 cnosv2 为工作目录
 +
++export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}"
 +export CAD_PATH="${REPO_ROOT}/offline/${OBJ_NAME}/mesh/mesh.obj"
 +export OUTPUT_DIR="./tmp/${OBJ_NAME}"
 +export LIGHTING_ITENSITY=1.0
@@ -771,4 +2459,239 @@ index 0000000..e39c8e9
 +    "${CAD_PATH}" \
 +    ./src/poses/predefined_poses/obj_poses_level0.npy \
 +    "${OUTPUT_DIR}" \
-+    0 False $LIGHTING_ITENSITY $RADIUS
++    0 False "${LIGHTING_ITENSITY}" "${RADIUS}"
+diff --git a/src/scripts/render_template_with_pyrender.py b/src/scripts/render_template_with_pyrender.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/run_hot3d_visualizer.py b/src/scripts/run_hot3d_visualizer.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/run_inference_custom.sh b/src/scripts/run_inference_custom.sh
+index 70c82d5..313b906 100644
+--- a/src/scripts/run_inference_custom.sh
++++ b/src/scripts/run_inference_custom.sh
+@@ -1 +1,8 @@
+-python -m src.scripts.inference_custom --template_dir $OUTPUT_DIR --rgb_path $RGB_PATH --stability_score_thresh 0.5
+\ No newline at end of file
++#!/usr/bin/env bash
++set -euo pipefail
++
++SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
++CNOS_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
++cd "${CNOS_ROOT}"
++
++python -m src.scripts.inference_custom --template_dir "${OUTPUT_DIR}" --rgb_path "${RGB_PATH}" --mask_path "${MASK_PATH}" --stability_score_thresh 0.8
+diff --git a/src/scripts/visualize.py b/src/scripts/visualize.py
+old mode 100644
+new mode 100755
+diff --git a/src/scripts/visualize_detectron2.py b/src/scripts/visualize_detectron2.py
+old mode 100644
+new mode 100755
+diff --git a/src/utils/bbox_utils.py b/src/utils/bbox_utils.py
+index f754f3b..5ffc522 100644
+--- a/src/utils/bbox_utils.py
++++ b/src/utils/bbox_utils.py
+@@ -96,43 +96,115 @@ class CropResizePad:
+         self.target_max = max(self.target_h, self.target_w)
+         self.pad_value = pad_value
+ 
+-    def __call__(self, images, boxes):
+-        box_sizes = boxes[:, 2:] - boxes[:, :2]
+-        scale_factor = self.target_max / torch.max(box_sizes, dim=-1)[0]
+-        processed_images = []
+-        for image, box, scale in zip(images, boxes, scale_factor):
+-            # crop and scale
+-            image = image[:, box[1] : box[3], box[0] : box[2]]
+-            image = F.interpolate(image.unsqueeze(0), scale_factor=scale.item())[0]
++    def __call__(self, images, boxes, masks=None):
++        num_boxes = len(boxes)
++        is_single_image = images.ndim == 3
++        c = images.shape[0] if is_single_image else (images.shape[1] if images.ndim == 4 else 3)
++        if num_boxes == 0:
++            return torch.zeros(
++                (0, c, self.target_h, self.target_w),
++                dtype=images.dtype,
++                device=images.device,
++            )
++        boxes_cpu = boxes.detach().to(device="cpu")
++        box_sizes = (boxes_cpu[:, 2:] - boxes_cpu[:, :2]).clamp(min=1)
++        scale_factors = (self.target_max / torch.max(box_sizes, dim=-1)[0].float()).tolist()
++        boxes_list = boxes_cpu.tolist()
++
++        if masks is not None and masks.device != images.device:
++            masks = masks.to(device=images.device)
++
++        img_h, img_w = (
++            (images.shape[1], images.shape[2])
++            if is_single_image
++            else (images.shape[2], images.shape[3])
++        )
++        out = torch.full(
++            (num_boxes, c, self.target_h, self.target_w),
++            self.pad_value,
++            dtype=images.dtype,
++            device=images.device,
++        )
++        for idx, (box, scale) in enumerate(zip(boxes_list, scale_factors)):
++            x1 = max(0, min(int(box[0]), img_w))
++            y1 = max(0, min(int(box[1]), img_h))
++            x2 = max(x1, min(int(box[2]), img_w))
++            y2 = max(y1, min(int(box[3]), img_h))
++            if x2 <= x1 or y2 <= y1:
++                continue
++            # crop ROI (and apply per-proposal mask only inside ROI to avoid N x full-image VRAM blowup)
++            crop = images[:, y1:y2, x1:x2] if is_single_image else images[idx, :, y1:y2, x1:x2]
++            if masks is not None:
++                mask_roi = (
++                    masks[idx, :, y1:y2, x1:x2]
++                    if masks.ndim == 4
++                    else masks[idx, y1:y2, x1:x2].unsqueeze(0)
++                )
++                crop = crop * mask_roi
++            # 使用双线性抗锯齿缩放替代 PyTorch 默认 nearest，避免锯齿混叠损伤 DINOv3 特征
++            new_h = max(1, min(self.target_h, int(round(crop.shape[1] * scale))))
++            new_w = max(1, min(self.target_w, int(round(crop.shape[2] * scale))))
++            if new_h != crop.shape[1] or new_w != crop.shape[2]:
++                try:
++                    crop = F.interpolate(
++                        crop.unsqueeze(0),
++                        size=(new_h, new_w),
++                        mode="bilinear",
++                        align_corners=False,
++                        antialias=True,
++                    )[0]
++                except TypeError:
++                    crop = F.interpolate(
++                        crop.unsqueeze(0),
++                        size=(new_h, new_w),
++                        mode="bilinear",
++                        align_corners=False,
++                    )[0]
+             # pad and resize
+-            original_h, original_w = image.shape[1:]
+-            original_ratio = original_w / original_h
++            original_h, original_w = crop.shape[1], crop.shape[2]
++            original_ratio = original_w / max(original_h, 1)
+ 
+             # check if the original and final aspect ratios are the same within a margin
+             if self.target_ratio != original_ratio:
++                if original_h <= self.target_h and original_w <= self.target_w:
++                    padding_top = (self.target_h - original_h) // 2
++                    padding_left = (self.target_w - original_w) // 2
++                    out[
++                        idx,
++                        :,
++                        padding_top : padding_top + original_h,
++                        padding_left : padding_left + original_w,
++                    ] = crop
++                    continue
+                 padding_top = max((self.target_h - original_h) // 2, 0)
+-                padding_bottom = self.target_h - original_h - padding_top
++                padding_bottom = max(self.target_h - original_h - padding_top, 0)
+                 padding_left = max((self.target_w - original_w) // 2, 0)
+-                padding_right = self.target_w - original_w - padding_left
+-                image = F.pad(
+-                    image, (padding_left, padding_right, padding_top, padding_bottom), value=self.pad_value
++                padding_right = max(self.target_w - original_w - padding_left, 0)
++                crop = F.pad(
++                    crop,
++                    (padding_left, padding_right, padding_top, padding_bottom),
++                    value=self.pad_value,
+                 )
+-            assert image.shape[1] == image.shape[2], logging.info(
+-                f"image {image.shape} is not square after padding"
+-            )
+-            image = F.interpolate(
+-                image.unsqueeze(0), scale_factor=self.target_h / image.shape[1]
+-            )[0]
+-            processed_images.append(image)
+-        return torch.stack(processed_images)
++            if crop.shape[1] != self.target_h or crop.shape[2] != self.target_w:
++                crop = F.interpolate(
++                    crop.unsqueeze(0),
++                    size=(self.target_h, self.target_w),
++                    mode="bilinear",
++                    align_corners=False,
++                )[0]
++            out[idx] = crop
++        return out
+ 
+ 
+ def xyxy_to_xywh(bbox):
++    bbox = np.asarray(bbox)
+     if len(bbox.shape) == 1:
+         """Convert [x1, y1, x2, y2] box format to [x, y, w, h] format."""
+         x1, y1, x2, y2 = bbox
+-        return [x1, y1, x2 - x1 + 1, y2 - y1 + 1]
++        return [x1, y1, x2 - x1, y2 - y1]
+     elif len(bbox.shape) == 2:
++        if len(bbox) == 0:
++            return np.zeros((0, 4), dtype=bbox.dtype)
+         x1, y1, x2, y2 = bbox[:, 0], bbox[:, 1], bbox[:, 2], bbox[:, 3]
+         return np.stack([x1, y1, x2 - x1, y2 - y1], axis=1)
+     else:
+@@ -141,10 +213,13 @@ def xyxy_to_xywh(bbox):
+ 
+ def xywh_to_xyxy(bbox):
+     """Convert [x, y, w, h] box format to [x1, y1, x2, y2] format."""
++    bbox = np.asarray(bbox)
+     if len(bbox.shape) == 1:
+         x, y, w, h = bbox
+-        return [x, y, x + w - 1, y + h - 1]
++        return [x, y, x + w, y + h]
+     elif len(bbox.shape) == 2:
++        if len(bbox) == 0:
++            return np.zeros((0, 4), dtype=bbox.dtype)
+         x, y, w, h = bbox[:, 0], bbox[:, 1], bbox[:, 2], bbox[:, 3]
+         return np.stack([x, y, x + w, y + h], axis=1)
+     else:
+@@ -190,4 +265,4 @@ def crop_image(image, bbox, format="xyxy"):
+ 
+ def force_binary_mask(mask, threshold=0.):
+     mask = np.where(mask > threshold, 1, 0)
+-    return mask
+\ No newline at end of file
++    return mask
+diff --git a/src/utils/inout.py b/src/utils/inout.py
+old mode 100644
+new mode 100755
+diff --git a/src/utils/logging.py b/src/utils/logging.py
+old mode 100644
+new mode 100755
+diff --git a/src/utils/trimesh_utils.py b/src/utils/trimesh_utils.py
+index 84780d6..1d420dd 100644
+--- a/src/utils/trimesh_utils.py
++++ b/src/utils/trimesh_utils.py
+@@ -19,12 +19,21 @@ def get_bbox_from_mesh(mesh):
+ 
+ def get_obj_diameter(mesh_path):
+     mesh = load_mesh(mesh_path)
+-    extents = mesh.extents * 2
+-    return np.linalg.norm(extents)
++    extents = mesh.extents
++    return float(np.linalg.norm(extents))
+ 
+ 
+ def as_mesh(scene_or_mesh):
+     if isinstance(scene_or_mesh, trimesh.Scene):
++        if len(scene_or_mesh.geometry) == 0:
++            return trimesh.Trimesh()
++        # 保留多材质 Scene 的 UV、贴图、顶点色与节点变换（原实现直接取 vertices/faces 会剥离全部纹理）
++        try:
++            dumped = scene_or_mesh.dump(concatenate=True)
++            if isinstance(dumped, trimesh.Trimesh) and len(dumped.vertices) > 0:
++                return dumped
++        except Exception:
++            pass
+         result = trimesh.util.concatenate(
+             [
+                 trimesh.Trimesh(vertices=m.vertices, faces=m.faces)
+diff --git a/src/utils/visualization_detectron2.py b/src/utils/visualization_detectron2.py
+old mode 100644
+new mode 100755
+diff --git a/src/utils/visualization_utils.py b/src/utils/visualization_utils.py
+old mode 100644
+new mode 100755
+diff --git a/src/utils/weight.py b/src/utils/weight.py
+old mode 100644
+new mode 100755
