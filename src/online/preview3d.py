@@ -1,10 +1,17 @@
 """纯 NumPy + QPainter/QImage 实现的 Model-Free 在线三维重建预览控件。"""
 from __future__ import annotations
 
+import os
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 import numpy as np
+try:
+    import cv2 as _cv2  # noqa: F401
+except Exception:
+    pass
 from PySide6.QtCore import QLineF, QPointF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget

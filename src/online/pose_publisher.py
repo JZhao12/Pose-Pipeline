@@ -26,6 +26,54 @@ def _mat4_to_pos_quat(T: np.ndarray) -> tuple[list[float], list[float]]:
     return t, [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
 
 
+def _validate_and_project_se3(raw: Any, *, strict: bool = True, label: str = "SE(3) 矩阵") -> Optional[np.ndarray]:
+    """校验 4x4 刚体变换矩阵（有限性、底行 [0,0,0,1]、SO(3) 正交性与行列式）并经 SVD 投影到精确 SO(3)。"""
+    try:
+        mat = np.asarray(raw, dtype=np.float64)
+    except Exception as exc:
+        if strict:
+            raise ValueError(f"{label} 无法转换为浮点矩阵：{exc}") from exc
+        return None
+    if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
+        if strict:
+            raise ValueError(f"{label} 必须为有限 4x4 矩阵，收到 shape={mat.shape}")
+        return None
+    if not np.allclose(mat[3, :], [0.0, 0.0, 0.0, 1.0], atol=1e-3):
+        if strict:
+            raise ValueError(f"{label} 底行必须为 [0, 0, 0, 1]，收到 {mat[3, :].tolist()}")
+        return None
+    R_raw = mat[:3, :3]
+    ortho_err = float(np.linalg.norm(R_raw.T @ R_raw - np.eye(3), ord="fro"))
+    det_r = float(np.linalg.det(R_raw))
+    if ortho_err > 0.15 or det_r < 0.85 or det_r > 1.15:
+        if strict:
+            raise ValueError(
+                f"{label} 旋转子块非法（ortho_err={ortho_err:.4f}, det={det_r:.4f}）"
+            )
+        return None
+    U, _, Vt = np.linalg.svd(R_raw)
+    R = U @ Vt
+    if np.linalg.det(R) < 0:
+        U[:, -1] *= -1.0
+        R = U @ Vt
+    out = np.eye(4, dtype=np.float64)
+    out[:3, :3] = R
+    out[:3, 3] = mat[:3, 3]
+    return out
+
+
+def _sanitize_bbox_xywh(raw_box: Any) -> Optional[List[int]]:
+    if raw_box is None:
+        return None
+    try:
+        arr = np.asarray(raw_box, dtype=np.float64).reshape(-1)
+        if arr.size < 4 or not np.all(np.isfinite(arr[:4])):
+            return None
+        return [int(round(float(v))) for v in arr[:4]]
+    except Exception:
+        return None
+
+
 def load_hand_eye_matrix(path: str | os.PathLike) -> np.ndarray:
     """Load a 4x4 `T_cam_in_base` hand-eye calibration matrix from YAML, JSON, NPY, or TXT."""
     p = Path(path)
@@ -65,27 +113,8 @@ def load_hand_eye_matrix(path: str | os.PathLike) -> np.ndarray:
 
     if raw is None:
         raise ValueError(f"无法从手眼标定文件解析 4x4 矩阵：{p}")
-    mat = np.asarray(raw, dtype=np.float64)
-    if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
-        raise ValueError(f"手眼标定矩阵必须为有限 4x4 矩阵，收到 shape={mat.shape}")
-    if not np.allclose(mat[3, :], [0.0, 0.0, 0.0, 1.0], atol=1e-3):
-        raise ValueError(f"手眼标定矩阵底行必须为 [0, 0, 0, 1]，收到 {mat[3, :].tolist()}")
-    R_raw = mat[:3, :3]
-    ortho_err = float(np.linalg.norm(R_raw.T @ R_raw - np.eye(3), ord="fro"))
-    det_r = float(np.linalg.det(R_raw))
-    if ortho_err > 0.15 or det_r < 0.85:
-        raise ValueError(
-            f"手眼标定旋转子块非法（ortho_err={ortho_err:.4f}, det={det_r:.4f}），请检查标定文件"
-        )
-    # Project rotation block to nearest proper SO(3) to guard minor numerical drift
-    U, _, Vt = np.linalg.svd(R_raw)
-    R = U @ Vt
-    if np.linalg.det(R) < 0:
-        U[:, -1] *= -1.0
-        R = U @ Vt
-    out = np.eye(4, dtype=np.float64)
-    out[:3, :3] = R
-    out[:3, 3] = mat[:3, 3]
+    out = _validate_and_project_se3(raw, strict=True, label="手眼标定矩阵")
+    assert out is not None
     return out
 
 
@@ -107,7 +136,7 @@ class ZeroMQPosePublisher:
             raise ValueError("ZeroMQPosePublisher endpoint 不能为空")
         self.topic = str(topic).encode("utf-8")
         self.hand_eye: Optional[np.ndarray] = (
-            np.asarray(hand_eye_matrix, dtype=np.float64).reshape(4, 4).copy()
+            _validate_and_project_se3(hand_eye_matrix, strict=True, label="hand_eye_matrix")
             if hand_eye_matrix is not None
             else None
         )
@@ -161,23 +190,38 @@ class ZeroMQPosePublisher:
             entry: Dict[str, Any] = {
                 "valid": False,
                 "fail_count": int(fails_map.get(name, 0)),
-                "bbox_xywh": bboxes_map.get(name),
+                "bbox_xywh": _sanitize_bbox_xywh(bboxes_map.get(name)),
             }
             if pose is not None:
                 try:
-                    mat = np.asarray(pose, dtype=np.float64)
-                    if mat.shape == (4, 4) and np.all(np.isfinite(mat)):
+                    mat = _validate_and_project_se3(pose, strict=False, label=f"pose({name})")
+                    if mat is not None:
                         t_c, q_c = _mat4_to_pos_quat(mat)
-                        entry["valid"] = True
-                        entry["pose_cam"] = mat.tolist()
-                        entry["position_cam_m"] = t_c
-                        entry["quat_cam_xyzw"] = q_c
+                        if not (np.all(np.isfinite(t_c)) and np.all(np.isfinite(q_c))):
+                            mat = None
+                    if mat is not None:
+                        pose_base_fields: Dict[str, Any] = {}
+                        base_ok = True
                         if self.hand_eye is not None:
                             mat_b = self.hand_eye @ mat
-                            t_b, q_b = _mat4_to_pos_quat(mat_b)
-                            entry["pose_base"] = mat_b.tolist()
-                            entry["position_base_m"] = t_b
-                            entry["quat_base_xyzw"] = q_b
+                            if not np.all(np.isfinite(mat_b)):
+                                base_ok = False
+                            else:
+                                t_b, q_b = _mat4_to_pos_quat(mat_b)
+                                if not (np.all(np.isfinite(t_b)) and np.all(np.isfinite(q_b))):
+                                    base_ok = False
+                                else:
+                                    pose_base_fields = {
+                                        "pose_base": mat_b.tolist(),
+                                        "position_base_m": t_b,
+                                        "quat_base_xyzw": q_b,
+                                    }
+                        if base_ok:
+                            entry["pose_cam"] = mat.tolist()
+                            entry["position_cam_m"] = t_c
+                            entry["quat_cam_xyzw"] = q_c
+                            entry.update(pose_base_fields)
+                            entry["valid"] = True
                 except Exception as exc_mat:
                     logger.debug("ZeroMQ 忽略异常位姿 (%s): %s", name, exc_mat)
             objects_payload[name] = entry

@@ -802,6 +802,28 @@ class OfflineReplaySource(FrameSource):
         return rgb, depth_m, depth_raw
 
     def read(self, timeout_s: float = 1.0) -> Optional[RGBDFrame]:
+        # 1. 在推进 _idx / 读盘 / 修改 _last_emitted_index 之前先执行 realtime_pace 节流，
+        #    避免低帧率（fps < 5）未到下一帧时刻提前返回时污染内部状态导致死锁或环绕丢失第 0 帧。
+        if self.realtime_pace:
+            with self._lock:
+                if not self._open or not self._rgb_files:
+                    time.sleep(min(0.02, max(0.001, float(timeout_s))))
+                    return None
+                pre_fps = self._fps
+                pre_paused = self._paused
+                pre_pending = self._pending_steps
+                pre_last_ts = self._last_emit_ts
+                pre_already_emitted = (self._last_emitted_index == self._idx)
+            if (not pre_paused) and (pre_pending <= 0) and pre_already_emitted and pre_last_ts > 0.0:
+                interval = 1.0 / max(pre_fps, 1e-3)
+                remain = interval - (time.monotonic() - pre_last_ts)
+                if remain > 0.0:
+                    wait_cap = max(0.005, float(timeout_s))
+                    if remain > wait_cap:
+                        time.sleep(wait_cap)
+                        return None
+                    time.sleep(remain)
+
         eof_or_closed = False
         suppressed_paused_failure = False
         with self._lock:
@@ -872,20 +894,6 @@ class OfflineReplaySource(FrameSource):
                 if remain > sleep_s:
                     sleep_s = min(remain, max(0.01, timeout_s))
             time.sleep(sleep_s)
-        elif self.realtime_pace and not step_now:
-            interval = 1.0 / max(fps, 1e-3)
-            now = time.monotonic()
-            if last_ts > 0.0:
-                remain = interval - (now - last_ts)
-                if remain > 0.0:
-                    if remain > max(0.01, timeout_s):
-                        time.sleep(max(0.01, timeout_s))
-                        # 低帧率（如 fps < 5）未到下一帧时刻时不提前发帧、不推进帧索引
-                        with self._lock:
-                            if self._idx > 0:
-                                self._idx -= 1
-                        return None
-                    time.sleep(remain)
 
         now = time.monotonic()
         with self._lock:
