@@ -273,36 +273,152 @@ def test_v04_interactive_video_label_signal_slot_and_py_none_refcount():
 # V-06, V-27(ir_depth_dropout + near_in_place), V-28: multi_tracker guards
 # ---------------------------------------------------------------------------
 
-def test_v06_v27_v28_multi_tracker_sil_recall_ir_dropout_and_flip_radius():
+def test_v06_v27_v28_multi_tracker_sil_recall_ir_dropout_and_flip_radius(monkeypatch):
     from src import multi_tracker as mt
     from src.multi_tracker import ObjectTrack
+    from src.utils.kalman_filter_6d import KalmanFilter6D
+    from src.utils.pose_utils import mat_to_pose6
 
-    # V-06: verify build_3d_corrected_mask uses _last_render_sil_recall when produced by _render_consistency
+    # 1) V-06 + R2 N-13 + N-28: Behavioral execution of build_3d_corrected_mask on CPU
+    H, W = 64, 64
+    K = np.array([[50.0, 0.0, 32.0], [0.0, 50.0, 32.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+    ren_depth_fake = torch.zeros((1, H, W), dtype=torch.float32)
+    ren_depth_fake[0, 12:32, 12:32] = 0.50  # 20x20 = 400 px 3D silhouette
+
+    monkeypatch.setattr(mt.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        mt,
+        "_nvdiffrast_render",
+        lambda **kw: (None, ren_depth_fake, None),
+    )
+
     tr = ObjectTrack.__new__(ObjectTrack)
     tr.name = "v06_obj"
     tr.fail_count = 0
     tr._cutie_3d_corr_cooldown = 0
-    tr._tf_to_centered_np = None
-    tr.est = SimpleNamespace(glctx=None, mesh_tensors=None)
-    rc_real = (0.48, 0.50, 0.004)  # sil_cov=0.50 (<0.80) because 2x mask bleed, but sil_recall=0.96!
-    tr._last_render_metrics = rc_real
-    tr._last_render_rc_tuple = rc_real
-    tr._last_render_sil_recall = 0.96
+    tr._tf_to_centered_np = np.eye(4, dtype=np.float64)
+    tr._mesh_diameter = 0.15
+    tr.est = SimpleNamespace(glctx=object(), mesh_tensors={"pos": torch.zeros((1, 3), dtype=torch.float32)})
+
+    # Overflowing 2D Cutie mask (20x40 = 800 px = 2x silhouette area): sil_cov=0.50 (<0.80), sil_recall=1.00 (>=0.80)
+    mask_overflow = np.zeros((H, W), dtype=np.uint8)
+    mask_overflow[12:32, 12:52] = 1
+    depth_arr = np.full((H, W), 0.50, dtype=np.float32)
+
+    rc_main = tr._render_consistency(np.eye(4), K, depth_arr, mask_overflow > 0, 0.50, update_support=True)
+    assert rc_main[1] < 0.80 and tr._last_render_sil_recall >= 0.99
+    tr._last_render_metrics = rc_main
     tr._last_render_metrics_fresh = True
-    # Confirm sil_gate passes (0.96 >= 0.80) and only exits later because glctx is None in CPU unit test
-    assert tr.build_3d_corrected_mask(np.eye(4), np.eye(3), np.ones((10, 10), np.float32), np.ones((10, 10), np.uint8)) is None
-    src_corr = inspect.getsource(ObjectTrack.build_3d_corrected_mask)
-    assert "_last_render_sil_recall" in src_corr
 
-    # V-27 + V-28: ir_depth_dropout suppresses severe_mismatch depth escalation
-    src_track = inspect.getsource(ObjectTrack.track)
-    assert "ir_depth_dropout" in src_track
-    assert "or eff_post_depth_bad" in src_track
-    assert "(not ir_depth_dropout) and render_derr_t > max(0.08, 0.55 * diam)" in src_track
+    # R2 N-13: auxiliary update_support=False probe must NOT clobber _last_render_sil_recall / _last_render_rc_tuple
+    mask_aux = np.zeros((H, W), dtype=np.uint8)
+    mask_aux[0:6, 0:6] = 1
+    _ = tr._render_consistency(np.eye(4), K, depth_arr, mask_aux > 0, 0.50, update_support=False)
+    assert tr._last_render_rc_tuple == rc_main
+    assert tr._last_render_sil_recall >= 0.99
 
-    # V-27: near-in-place 180° flip guard radius is max(0.10, 0.85 * diam)
-    src_mt = (SRC_DIR / "multi_tracker.py").read_text(encoding="utf-8")
-    assert "max(0.10, 0.85 * diam)" in src_mt or "max(0.10, 0.85 *" in src_mt
+    corr = tr.build_3d_corrected_mask(np.eye(4), K, depth_arr, mask_overflow)
+    assert corr is not None and int(np.count_nonzero(corr)) == 400
+
+    # Low sil_recall (<0.80) must be rejected and return None
+    tr._cutie_3d_corr_cooldown = 0
+    tr._last_render_sil_recall = 0.50
+    assert tr.build_3d_corrected_mask(np.eye(4), K, depth_arr, mask_overflow) is None
+
+    # 2) V-27 + V-28 + N-28: Behavioral ObjectTrack.track() test for ir_depth_dropout & near-in-place 180° flip radius
+    diam = 0.25  # 0.85 * diam = 0.2125 m (> 0.10 m old cap)
+    base_pose = np.eye(4, dtype=np.float64)
+    base_pose[:3, 3] = [0.0, 0.0, 0.50]
+
+    def _make_behavioral_track(rereg_pose_fn):
+        t = ObjectTrack.__new__(ObjectTrack)
+        t.name = "beh_obj"
+        t._mesh_diameter = diam
+        t._tf_to_centered_np = np.eye(4, dtype=np.float64)
+        t._pose_to_orig = lambda m: np.asarray(m, dtype=np.float64).reshape(4, 4)
+        t._pose_to_centered = lambda m: np.asarray(m, dtype=np.float64).reshape(4, 4)
+        t._mask_erode_kernel = None
+        t._erode_mask = lambda m: m
+        t._project_points_bbox = lambda pose, K_, H_, W_: [12, 12, 20, 20]
+        t._bbox_iou = lambda b1, b2: 1.0
+        t._smooth_output = False
+        t.kf = KalmanFilter6D(measurement_noise_scale=0.05)
+        t.kf_state = t.kf.initiate(mat_to_pose6(base_pose))
+        t.pose_last_valid = torch.as_tensor(base_pose, dtype=torch.float32)
+        t.fail_count = 0
+        t._suspect_streak = 0
+        t._bad_track_streak = 0
+        t._steady_frame_count = 0
+        t._last_render_metrics = None
+        t._last_render_metrics_fresh = False
+        t._last_render_sil_recall = None
+        t._last_render_rc_tuple = None
+        t._flip_check_countdown = 100
+        t._frames_since_register = 10
+        t._flip_vote_axis = -1
+        t._flip_vote_count = 0
+        t._rereg_cooldown_left = 0
+        t._last_rereg_ts = 0.0
+        t._rereg_fail_streak = 0
+        t._prev_mask_bbox = [12, 12, 20, 20]
+        t._last_render_support = (0.9, 0.0)
+        t._rereg_calls = 0
+
+        def _fake_track_one(rgb, depth, K, iteration, precomputed_depth_xyz=None):
+            t.est.pose_last = torch.as_tensor(base_pose, dtype=torch.float32)
+            return base_pose.copy()
+
+        t.est = SimpleNamespace(
+            pose_last=torch.as_tensor(base_pose, dtype=torch.float32),
+            diameter=diam,
+            glctx=object(),
+            mesh_tensors={"pos": torch.zeros((1, 3), dtype=torch.float32)},
+            track_one=_fake_track_one,
+            preprocess_depth_for_tracking=lambda d, K_, device=None: (None, None),
+        )
+
+        def _fake_reregister(color, depth, K_, mask, iteration=5, _internal_call=True):
+            t._rereg_calls += 1
+            p = rereg_pose_fn()
+            t.est.pose_last = torch.as_tensor(p, dtype=torch.float32)
+            return p.copy()
+
+        t.reregister = _fake_reregister
+        t._try_local_recovery = lambda *a, **kw: None
+        t._score_candidates = lambda *a, **kw: (0.80, 1.00)
+        t._is_pseudo_sym_flip_jump = lambda p1, p2: float(np.trace(p1[:3, :3].T @ p2[:3, :3])) < -0.5
+        t._appearance_similarity_batch = lambda *a, **kw: [0.60, 0.61]  # insufficient photo margin
+        t._maybe_check_pseudo_sym_flip = lambda *a, **kw: None
+        return t
+
+    # Case 2A: IR depth dropout (<15% valid depth inside mask, huge background leak depth 1.50m)
+    # 2D/3D align well (sil_cov=1.0, sil_iou=1.0), so ir_depth_dropout suppresses reregister & severe_mismatch
+    rgb_zeros = np.zeros((H, W, 3), dtype=np.uint8)
+    mask_20 = np.zeros((H, W), dtype=np.uint8)
+    mask_20[12:32, 12:32] = 1  # 400 px
+    depth_ir_drop = np.zeros((H, W), dtype=np.float32)
+    depth_ir_drop[12:14, 12:28] = 1.50  # only 32/400 = 8% valid (<15%), huge background leak
+    t_ir = _make_behavioral_track(lambda: base_pose)
+    out_ir = t_ir.track(rgb_zeros, depth_ir_drop, K, [12, 12, 20, 20], 2, "0", obj_mask=mask_20)
+    assert out_ir is not None
+    assert t_ir._rereg_calls == 0, "ir_depth_dropout must suppress background-leakage reregister!"
+    assert t_ir._bad_track_streak == 0, "ir_depth_dropout must suppress severe_mismatch streak!"
+
+    # Case 2B: Near-in-place 180° flip guard at 0.15 m jump (0.10 < 0.15 < 0.85 * 0.25 = 0.2125 m)
+    flipped_pose = base_pose.copy()
+    flipped_pose[:3, :3] = Rotation.from_euler("y", 180.0, degrees=True).as_matrix()
+    flipped_pose[:3, 3] = [0.15, 0.0, 0.50]  # 0.15m jump inside 0.85 * diam
+    depth_bad_full = np.full((H, W), 0.72, dtype=np.float32)  # 100% valid depth, 0.22m mismatch -> triggers reregister
+    t_flip = _make_behavioral_track(lambda: flipped_pose)
+    t_flip._suspect_streak = 2  # past debounce
+    t_flip._last_render_support = (0.0, 0.0)
+    out_flip = t_flip.track(rgb_zeros, depth_bad_full, K, [12, 12, 20, 20], 2, "1", obj_mask=mask_20)
+    assert t_flip._rereg_calls == 1
+    assert out_flip is not None
+    # Guard rejected the 180° flipped candidate and kept the unflipped orientation (det/trace near +3)
+    assert float(np.trace(out_flip[:3, :3].T @ base_pose[:3, :3])) > 2.5, (
+        "Near-in-place 180° flip inside 0.85 * diam must be rejected when photo margin is insufficient!"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -781,72 +897,396 @@ def test_v25_single_source_benchmark_json_matches_readme():
 
 
 # ---------------------------------------------------------------------------
-# V-23 (GPU-gated): mycuda rebuilt extensions, NaN/OOB/stream & BF16 AMP
+# Round-2 Hardening Regressions (N-01..N-22): 100% pure CPU deterministic
+# (V-23 + N-11/N-12 mycuda GPU test lives in tests/test_gpu_smoke.py to ensure
+# strict zero-overlap partitions and prevent PySide6 6.12 + CUDA co-exit abort.)
 # ---------------------------------------------------------------------------
 
-@GPU_SKIP
-def test_v23_mycuda_rebuilt_extensions_stream_bounds_nan_and_bf16_amp():
-    mycuda_dir = FP_DIR / "bundlesdf" / "mycuda"
-    grid_dir = mycuda_dir / "torch_ngp_grid_encoder"
-    for p in (str(mycuda_dir), str(grid_dir)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+def test_r2_n01_cnos_import_context_unloaded_src_no_sys_modules_poison():
+    import subprocess
 
-    import common
-    from grid import GridEncoder
-
-    # 1) Non-default CUDA stream + zero-area degenerate triangle (must yield finite UVs, no NaN)
-    #    + out-of-bounds face indices (-1 and 99) safely skipped without corrupting uvs_out
-    s = torch.cuda.Stream()
-    with torch.cuda.stream(s):
-        F = torch.tensor([[0, 1, 2], [3, 4, 5]], dtype=torch.long, device="cuda")
-        V = torch.tensor(
-            [
-                [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],  # valid tri (fid=0)
-                [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, 0.5],  # zero-area degenerate tri (fid=1)
-            ],
-            dtype=torch.float32,
-            device="cuda",
+    for mod_expr in (
+        "from redetector import _cnos_import_context",
+        "from online.cnos_service import _cnos_import_context",
+    ):
+        code = "\n".join([
+            "import sys",
+            f"sys.path.insert(0, {str(SRC_DIR)!r})",
+            f"sys.path.append({str(ROOT)!r})",
+            mod_expr,
+            "assert 'src' not in sys.modules",
+            f"with _cnos_import_context({str(CNOS_DIR)!r}):",
+            "    from src.utils.bbox_utils import CropResizePad",
+            "assert 'src' not in sys.modules",
+            "from src.utils.pose_utils import LOST_BBOX",
+            "assert len(LOST_BBOX) == 4",
+        ])
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
-        hits = torch.tensor(
-            [[0.2, 0.2, 0.0], [0.5, 0.5, 0.5], [0.2, 0.2, 0.0], [0.2, 0.2, 0.0]],
-            dtype=torch.float32,
-            device="cuda",
-        )
-        fids = torch.tensor([0, 1, -1, 99], dtype=torch.long, device="cuda")
-        uvs_tex = torch.tensor(
-            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
-            dtype=torch.float32,
-            device="cuda",
-        )
-        uvs_out = torch.full((4, 2), -9.0, dtype=torch.float32, device="cuda")
-        common.rayColorToTextureImageCUDA(F, V, hits, fids, uvs_tex, uvs_out)
+        assert proc.returncode == 0, f"{mod_expr} poisoned sys.modules['src']: {proc.stderr}"
 
-        # postprocessOctreeRayTracing with out-of-bounds start_poss (-5, 99) must not crash
-        ray_idx = torch.tensor([0, 0, 1], dtype=torch.long, device="cuda")
-        d_io = torch.tensor([[0.2, 0.4], [0.5, 0.7], [0.3, 0.6]], dtype=torch.float32, device="cuda")
-        uniq_ids = torch.tensor([0, 1], dtype=torch.long, device="cuda")
-        starts = torch.tensor([-5, 99], dtype=torch.long, device="cuda")
-        padded = common.postprocessOctreeRayTracing(ray_idx, d_io, uniq_ids, starts, 2, 2)
-    s.synchronize()
-    assert torch.isfinite(uvs_out[0]).all()
-    assert torch.isfinite(uvs_out[1]).all()  # degenerate triangle returned finite (1/3,1/3,1/3) barycentric UV
-    assert float(uvs_out[2, 0].item()) == -9.0
-    assert float(uvs_out[3, 0].item()) == -9.0
-    assert torch.isfinite(padded).all()
 
-    # 3) GridEncoder under BF16 & FP16 autocast runs forward+backward with zero FutureWarning
-    enc = GridEncoder(input_dim=3, n_levels=4, level_dim=2, base_resolution=16, log2_hashmap_size=12, desired_resolution=64).cuda()
-    x = torch.rand((64, 3), device="cuda", dtype=torch.float32) * 0.5
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", FutureWarning)
-        for dtype in (torch.bfloat16, torch.float16):
-            enc.zero_grad(set_to_none=True)
-            with torch.amp.autocast("cuda", dtype=dtype):
-                y = enc(x)
-                loss = y.float().sum()
-            loss.backward()
-            assert torch.isfinite(y).all()
-            assert enc.embeddings.grad is not None and torch.isfinite(enc.embeddings.grad).all()
-    amp_warns = [w for w in caught if "custom_fwd" in str(w.message) or "custom_bwd" in str(w.message)]
-    assert amp_warns == [], f"Unexpected deprecated AMP warnings: {[str(w.message) for w in amp_warns]}"
+def test_r2_n02_n14_offline_model_free_offloads_shared_sam2_and_syncs_cutie_flags():
+    from src.utils.offline_io import offload_cutie_to_cpu, restore_cutie_device
+
+    # N-02: both offline model-free CLIs call offload_components_for_reconstruction before reconstruction
+    for fname in ("run_offline.py", "run_offline_multi.py"):
+        txt = (SRC_DIR / fname).read_text(encoding="utf-8")
+        assert "offload_components_for_reconstruction" in txt, f"{fname} missing shared SAM2 VRAM offload"
+
+    # N-14: offline_io delegates to Cutie.offload_to_cpu / restore_to_gpu keeping _offloaded/_device synced
+    class _FakeCutie:
+        def __init__(self):
+            self._device = torch.device("cuda:0")
+            self._offloaded = False
+            self.off_calls = 0
+            self.res_calls = []
+            self.reset_calls = 0
+
+        def offload_to_cpu(self):
+            self.off_calls += 1
+            self._offloaded = True
+            self._device = torch.device("cpu")
+
+        def restore_to_gpu(self, device=None):
+            self.res_calls.append(str(device))
+            self._offloaded = False
+            self._device = torch.device(device or "cuda:0")
+
+        def reset(self):
+            self.reset_calls += 1
+
+    c = _FakeCutie()
+    saved_dev = offload_cutie_to_cpu(c)
+    assert saved_dev == torch.device("cuda:0")
+    assert c.off_calls == 1 and c._offloaded is True
+    restore_cutie_device(c, saved_dev)
+    assert c.res_calls == ["cuda:0"] and c._offloaded is False and c.reset_calls == 1
+
+
+def test_r2_n03_n15_eval_bop_resume_rejects_partial_obj_ids_and_config_defaults(tmp_path):
+    from src import config, eval_bop_all, run_bop_multi
+
+    # N-03: --resume with obj_ids=None (full scene) MUST reject subset eval.json with obj_ids=[2]
+    td = tmp_path / "partial_scene"
+    td.mkdir()
+    (td / "bop_results.csv").write_text("scene_id,im_id,obj_id,score,R,t,time\n", encoding="utf-8")
+    (td / "frame_ids.txt").write_text("1\n2\n", encoding="utf-8")
+    (td / "eval.json").write_text(
+        json.dumps({
+            "mask_source": "cnos",
+            "est_refine_iter": 5,
+            "track_refine_iter": 2,
+            "kf_scale": 0.05,
+            "seed": 0,
+            "obj_ids": [2],
+            "frame_ids": [1, 2],
+            "objects": {"obj_000002": {"n_frames_gt": 2, "n_valid": 2}},
+        }),
+        encoding="utf-8",
+    )
+    assert eval_bop_all._is_scene_complete(
+        str(td), 2, mask_source="cnos", est_refine_iter=5, track_refine_iter=2, kf_scale=0.05, seed=0, obj_ids=None
+    ) is False
+    assert eval_bop_all._is_scene_complete(
+        str(td), 2, mask_source="cnos", est_refine_iter=5, track_refine_iter=2, kf_scale=0.05, seed=0, obj_ids=[2]
+    ) is True
+
+    # N-15: programmatic run_bop_multi.pose_track defaults match config.py single source
+    sig = inspect.signature(run_bop_multi.pose_track)
+    assert sig.parameters["est_refine_iter"].default == config.DEFAULT_EST_REFINE_ITER
+    assert sig.parameters["track_refine_iter"].default == config.DEFAULT_TRACK_REFINE_ITER
+    assert sig.parameters["kf_scale"].default == config.DEFAULT_KF_SCALE
+
+
+def test_r2_n04_n05_n06_online_vram_restore_multi_tier3_and_cnos_descriptor_drift(monkeypatch):
+    from src.online import backend as be_mod
+    from src.online.backend import OnlineConfig, OnlinePoseBackend, OnlineState, TrackingModelPool
+    from src.online.camera import FrameSource, RGBDFrame
+    from src.online.cnos_service import CNOSService
+
+    # N-04A: _init_live_cutie_on_worker restores CPU-offloaded Cutie via ensure_tracker_2d instead of failing
+    class _FakeCutie:
+        def __init__(self):
+            self.dev = "cuda"
+
+        def offload_to_cpu(self):
+            self.dev = "cpu"
+
+        def restore_to_gpu(self, d=None):
+            self.dev = "cuda"
+
+        def initialize(self, rgb, init_info):
+            if self.dev != "cuda":
+                raise RuntimeError("CUTIE_STILL_ON_CPU")
+            return [0, 0, 8, 8]
+
+    class _DummySrc(FrameSource):
+        def start(self):
+            pass
+
+        def read(self, timeout_s=1.0):
+            return None
+
+        def close(self):
+            pass
+
+        @property
+        def is_open(self):
+            return True
+
+        @property
+        def intrinsics(self):
+            return np.eye(3)
+
+        @property
+        def image_size(self):
+            return (16, 16)
+
+        @property
+        def source_info(self):
+            return "dummy"
+
+    pool = TrackingModelPool()
+    pool.tracker_2d = _FakeCutie()
+    pool.offload_to_cpu()
+    be = OnlinePoseBackend(_DummySrc(), OnlineConfig(), model_pool=pool)
+    be._state = OnlineState.ONBOARDING
+    fr = RGBDFrame(np.zeros((16, 16, 3), np.uint8), np.ones((16, 16), np.float32), np.eye(3), "0", 0.0)
+    vis = be._init_live_cutie_on_worker(
+        fr, 1, np.ones((16, 16), np.uint8), session_gen=0, expected_mode="model-based", live_gen=0
+    )
+    assert vis is not None and be._worker_cutie_failed is False and pool.tracker_2d.dev == "cuda"
+
+    # N-04B: _do_finish_onboarding invokes restore_components_after_reconstruction in finally on cancel/error
+    src_onb = inspect.getsource(OnlinePoseBackend._do_finish_onboarding)
+    assert "restore_components_after_reconstruction(" in src_onb
+
+    # N-05: Multi-object unregistered track persists fail_count >= 3 and increments on track steps
+    tr_ok = SimpleNamespace(
+        kf_state=None,
+        fail_count=0,
+        register=lambda **kw: np.eye(4, dtype=np.float64),
+        draw=lambda K_, rgb, pose, **kw: rgb,
+    )
+    tr_miss = SimpleNamespace(
+        kf_state=None,
+        fail_count=0,
+        register=lambda **kw: (_ for _ in ()).throw(RuntimeError("reg_failed")),
+        draw=lambda K_, rgb, pose, **kw: rgb,
+    )
+    be._active_objects = ["a", "b"]
+    be._tracks = {"a": tr_ok, "b": tr_miss}
+    be._object_ids = {"a": 1, "b": 2}
+    be._captured_masks = {"a": np.ones((16, 16), np.uint8), "b": np.ones((16, 16), np.uint8)}
+    be._captured_frame = fr
+    be._latest_frame = fr
+    be._latest_frame_seq = 1
+    be._state = OnlineState.SEGMENTED
+    be._do_start_pose_multi(gen=be._session_gen, pose_gen=be._pose_gen)
+    assert tr_miss.fail_count >= 3
+    assert be._last_fail_counts["b"] >= 3
+
+    # N-06: CNOSService.segment() & segment_multi() heal when ONLY descriptor_model drifted to CPU
+    class _Sub:
+        def __init__(self, d):
+            self.p = SimpleNamespace(device=torch.device(d))
+            self.calls = []
+
+        def parameters(self):
+            return iter([self.p])
+
+        def to(self, d):
+            self.calls.append(str(d))
+            self.p = SimpleNamespace(device=torch.device(d))
+            return self
+
+        def eval(self):
+            return self
+
+    class _Dets:
+        def __init__(self, d):
+            self.masks, self.boxes = d["masks"], d["boxes"]
+
+        def __len__(self):
+            return len(self.masks)
+
+        def filter(self, idx):
+            self.masks, self.boxes = self.masks[idx], self.boxes[idx]
+
+        def add_attribute(self, k, v):
+            setattr(self, k, v)
+
+        def to_numpy(self):
+            self.masks = self.masks.numpy()
+            self.scores = self.scores.numpy()
+
+    class _FakeRefTensor:
+        def __init__(self, shape=(4, 4), dev="cpu"):
+            self.shape = shape
+            self.device = torch.device(dev)
+
+        def to(self, d):
+            self.device = torch.device(d)
+            return self
+
+        def float(self):
+            return torch.ones(self.shape, dtype=torch.float32)
+
+    for multi in (False, True):
+        seg_m, desc_m = _Sub("cuda"), _Sub("cpu")
+        dw = SimpleNamespace(
+            model=desc_m,
+            to=lambda d, _m=desc_m: (_m.to(d), dw)[1],
+            eval=lambda: dw,
+            forward=lambda rgb, dets, _m=desc_m: (
+                (_ for _ in ()).throw(RuntimeError("CPU_WEIGHT_MISMATCH"))
+                if _m.p.device.type != "cuda"
+                else torch.ones((len(dets), 4))
+            ),
+        )
+        sw = SimpleNamespace(
+            predictor=SimpleNamespace(model=seg_m),
+            generate_masks=lambda rgb: {"masks": torch.ones((1, 8, 8), dtype=torch.bool), "boxes": torch.tensor([[0, 0, 8, 8]])},
+        )
+        svc = CNOSService()
+        svc._model = SimpleNamespace(descriptor_model=dw, segmentor_model=sw)
+        svc._device = torch.device("cuda")
+        svc._offloaded = False
+        svc._detections_cls = _Dets
+        svc._metric = lambda a, b: torch.ones((a.shape[0], b.shape[1]))
+        svc._ref_feats_cache["a"] = ({}, _FakeRefTensor())
+        svc._ref_feats_cache["b"] = ({}, _FakeRefTensor())
+        if multi:
+            res_map, _, _ = svc.segment_multi(np.zeros((8, 8, 3), np.uint8), ["a", "b"], conf_threshold=0.1)
+            assert len(res_map) >= 1
+        else:
+            res = svc.segment(np.zeros((8, 8, 3), np.uint8), "a", conf_threshold=0.1)
+            assert res.best_score > 0.5
+        assert desc_m.p.device.type == "cuda" and len(desc_m.calls) >= 1
+
+
+def test_r2_n07_n08_n09_n18_n19_model_free_pose_graph_order_cpu_tri_iou_and_sam3d_singleton(monkeypatch):
+    o3d = pytest.importorskip("open3d")
+    import src.model_free.pose_estimator as pe
+    from src.model_free.tsdf_reconstructor import compute_reproj_mask_iou
+    from src.eval_model_free_recon import _assert_output_dir_not_protected, REPO_ROOT
+
+    # N-07: Open3D 6x6 block order is [rx, ry, rz, tx, ty, tz] (diag[3:] == N); weak_info matches [0.05*3, 5.0*3]
+    us = np.linspace(-0.06, 0.06, 16)
+    uu, vv = np.meshgrid(us, us)
+    pts = np.stack([uu.ravel(), vv.ravel(), np.full(uu.size, 0.5) + 0.01 * np.sin(uu.ravel() * 40.0)], axis=1)
+    pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(pts))
+    info_raw = o3d.pipelines.registration.get_information_matrix_from_point_clouds(pcd, pcd, 0.02, np.eye(4))
+    assert np.allclose(np.diag(info_raw[3:, 3:]), float(len(pts)), atol=1e-3)
+    # Degenerate empty cloud falls back to weak_info = diag([0.05, 0.05, 0.05, 5.0, 5.0, 5.0])
+    empty_pcd = o3d.geometry.PointCloud()
+    weak = pe._compute_pose_graph_info(o3d.pipelines.registration, empty_pcd, empty_pcd, np.eye(4))
+    assert np.allclose(np.diag(weak), [0.05, 0.05, 0.05, 5.0, 5.0, 5.0], atol=1e-6)
+
+    # N-08: CPU triangle rasterization yields high IoU even for coarse 8-vertex box mesh
+    monkeypatch.setenv("PP_FORCE_CPU_REPROJ", "1")
+    box = trimesh.creation.box(extents=[0.10, 0.10, 0.10])
+    H, W = 120, 160
+    K = np.array([[160.0, 0.0, 80.0], [0.0, 160.0, 60.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    ob_in_cam = np.eye(4, dtype=np.float64)
+    ob_in_cam[:3, 3] = [0.0, 0.0, 0.40]
+    cam_in_ob = np.linalg.inv(ob_in_cam)[None]
+    # Front face at z=0.35m spans x,y in [-0.05, 0.05] -> u in [57, 103], v in [37, 83]
+    gt_mask = np.zeros((1, H, W), dtype=bool)
+    gt_mask[0, 37:84, 57:104] = True
+    iou_cpu = compute_reproj_mask_iou(box, gt_mask, K, cam_in_ob)
+    assert iou_cpu > 0.85, f"CPU triangle rasterization failed on coarse box mesh: IoU={iou_cpu:.3f}"
+
+    # N-09: dual-import unification for sam3d_reconstructor._SAM3D_PERSISTENT_WORKER
+    import model_free.sam3d_reconstructor as s3d_rel
+    import src.model_free.sam3d_reconstructor as s3d_src
+    assert s3d_rel is s3d_src
+    assert s3d_rel._SAM3D_PERSISTENT_WORKER is s3d_src._SAM3D_PERSISTENT_WORKER
+
+    # N-18: _bake_sam3d_uv_texture has no spurious +0.5 offset in gx_r/gy_r
+    s3d_txt = (SRC_DIR / "model_free" / "sam3d_reconstructor.py").read_text(encoding="utf-8")
+    assert "(2.0 * (u_uv + 0.5)" not in s3d_txt and "(2.0 * (v_uv + 0.5)" not in s3d_txt
+
+    # N-19: eval_model_free_recon protects assets/objects/tissue in addition to hand_cream
+    with pytest.raises(RuntimeError):
+        _assert_output_dir_not_protected(REPO_ROOT / "assets" / "objects" / "tissue")
+
+
+def test_r2_n10_n16_n17_n20_n21_cutie_partial_mask_replay_shape_preview3d_and_h5(tmp_path):
+    # N-10: Cutie InferenceCore.step() partial-object mask update triggers need_segment=True
+    if str(CUTIE_DIR) not in sys.path:
+        sys.path.insert(0, str(CUTIE_DIR))
+    from cutie.inference.inference_core import InferenceCore
+    from cutie.inference.object_manager import ObjectManager
+
+    src_step = inspect.getsource(InferenceCore.step)
+    assert "issubset" in src_step
+    om = ObjectManager()
+    om.add_new_objects([1, 2])
+    assert not set(om.all_obj_ids).issubset({1})
+    assert set(om.all_obj_ids).issubset({1, 2, 3})
+
+    # N-16: OfflineReplaySource rejects RGB/Depth resolution mismatch
+    from src.online.camera import OfflineReplaySource
+
+    (tmp_path / "rgb").mkdir()
+    (tmp_path / "depth").mkdir()
+    np.savetxt(str(tmp_path / "cam_K.txt"), np.diag([500.0, 500.0, 1.0]))
+    (tmp_path / "depth_scale.txt").write_text("0.001\n", encoding="utf-8")
+    cv2.imwrite(str(tmp_path / "rgb" / "000000.png"), np.zeros((32, 48, 3), np.uint8))
+    cv2.imwrite(str(tmp_path / "depth" / "000000.png"), np.full((16, 24), 500, np.uint16))
+    rs = OfflineReplaySource(str(tmp_path), fps=10.0, loop=False, realtime_pace=False)
+    rs.start()
+    try:
+        with pytest.raises(ValueError, match="分辨率不一致"):
+            rs.read(timeout_s=0.5)
+    finally:
+        rs.close()
+
+    # N-17: OnboardingPreview3DWidget caps scanline expansion at high zoom without hanging
+    from PySide6.QtWidgets import QApplication
+    from src.online.preview3d import OnboardingPreview3DWidget
+
+    app = QApplication.instance() or QApplication([])
+    w3 = OnboardingPreview3DWidget()
+    w3.resize(320, 240)
+    rng = np.random.default_rng(0)
+    v = rng.uniform(-0.1, 0.1, size=(2000, 3)).astype(np.float32)
+    f = rng.integers(0, 2000, size=(12000, 3), dtype=np.int32)
+    w3._zoom = 6.0
+    w3.set_preview_snapshot({"version": 1, "mesh_vertices": v, "mesh_faces": f})
+    t0 = time.perf_counter()
+    img = w3._render_to_image(320, 240)
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    w3.close()
+    app.processEvents()
+    assert img is not None and dt_ms < 250.0, f"preview3d high-zoom render too slow: {dt_ms:.1f} ms"
+
+    # N-20: Cutie results_utils.py fixed (tmp_id, obj) unpack & queue.task_done() finally guard
+    ru_txt = (CUTIE_DIR / "cutie" / "inference" / "utils" / "results_utils.py").read_text(encoding="utf-8")
+    assert "for tmp_id, obj in tmp_id_to_obj.items()" in ru_txt
+    assert "for obj, tmp_id in tmp_id_to_obj.items()" not in ru_txt
+
+    # N-21: FoundationPose PairH5Dataset.transform_batch preserves CPU device instead of forcing .cuda()
+    if str(FP_DIR) not in sys.path:
+        sys.path.insert(0, str(FP_DIR))
+    from learning.datasets.h5_dataset import PairH5Dataset
+    from learning.datasets.pose_dataset import BatchPoseData
+
+    ds = PairH5Dataset({"normalize_xyz": True}, "", mode="test")
+    b = BatchPoseData(
+        rgbAs=torch.zeros(1, 3, 4, 4),
+        rgbBs=torch.zeros(1, 3, 4, 4),
+        poseA=torch.eye(4)[None],
+        Ks=torch.eye(3)[None],
+        xyz_mapAs=torch.zeros(1, 3, 4, 4),
+        xyz_mapBs=torch.zeros(1, 3, 4, 4),
+        mesh_diameters=torch.ones(1),
+    )
+    out_b = ds.transform_batch(b, 4, 4)
+    assert out_b.rgbAs.device.type == "cpu"

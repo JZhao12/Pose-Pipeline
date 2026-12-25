@@ -159,7 +159,7 @@ PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase my_obj \
 
 # 4. 离线单物体（Model-Free）
 PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase my_obj --mode model-free \
-    --prompt-bbox "x1,y1,x2,y2" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
+    --prompt-bbox "180,140,420,360" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
 
 # 5. 离线多物体（Model-Based 或 Model-Free）
 PYOPENGL_PLATFORM=egl python src/run_offline_multi.py --testcases "obj_a,obj_b" \
@@ -298,18 +298,20 @@ PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/medbox_D435 --ob
 
 ---
 
-## 六、回归测试体系（559 项全绿）
+## 六、回归测试体系（626 项去重唯一用例，3 分区严格不重叠）
 
 ```bash
-# 1. 核心 CPU 单元测试与离线回归（420 passed, 74 GPU-gated skipped）
+# 1. 核心 CPU 单元测试、离线与加固回归（415 passed, 71 GPU-gated skipped；CUDA_VISIBLE_DEVICES="" 下全绿）
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
-    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client tests/
+    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client \
+    --ignore=tests/test_determinism.py --ignore=tests/test_phase2_improvements.py \
+    --ignore=tests/test_phase3_improvements.py tests/
 
-# 2. 在线客户端 E2E 套件 Tier 1–4（94/94 passed）
+# 2. 在线客户端 E2E 套件 Tier 1–4（93 passed, 1 物理 D435 未连跳过）
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client/
 
-# 3. GPU + 确定性 + RealSense D435 真机 + Phase 2/3 回归（45/45 passed）
+# 3. GPU + 确定性 + RealSense D435 真机 + Phase 2/3 + mycuda 回归（44 passed, 2 物理 D435 未连跳过）
 PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
     tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py

@@ -69,7 +69,7 @@
 ## 5. Standard Verification Commands
 
 ```bash
-# 1. Core CPU suite (non-overlapping: 409 passed, 72 GPU-gated skipped)
+# 1. Core CPU suite (strictly non-overlapping: 415 passed, 71 GPU-gated skipped; 0 failed under CUDA_VISIBLE_DEVICES="")
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
     --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client \
@@ -82,6 +82,5 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client
 # 3. GPU + Determinism + RealSense D435 HW + Phase 2/3 + mycuda GPU suite (44 passed, 2 HW skipped)
 PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
-    tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py \
-    tests/test_code_review_hardening.py::test_v23_mycuda_rebuilt_extensions_stream_bounds_nan_and_bf16_amp
+    tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py
 ```

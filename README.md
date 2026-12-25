@@ -319,7 +319,7 @@ PYOPENGL_PLATFORM=egl python src/eval_model_free_recon.py \
 | `src/online/` | Real-time online backend (`backend.py`), PySide6 GUI (`gui.py`, `theme.py`), embedded 3D preview (`preview3d.py`), CNOS service (`cnos_service.py`), camera/replay sources (`camera.py`), ZeroMQ publisher (`pose_publisher.py`), asset manager (`assets.py`) | Yes |
 | `src/utils/` | `kalman_filter_6d.py`, `pose_utils.py`, `bop_utils.py`, `cnos_utils.py`, `offline_io.py`, `visualization.py` | Yes |
 | `scripts/` | Idempotent reconstruction dependency setup/verification script (`setup_recon_deps.sh`) | Yes |
-| `tests/` | 620 unique tests across core CPU unit tests, code-review hardening regressions (`test_code_review_hardening.py`), E2E online client (Tier 1–4), model-free E2E, Tier-5 adversarial, determinism, GPU smoke, online GPU, and RealSense D435 hardware tests | Yes |
+| `tests/` | 626 unique tests across core CPU unit tests, code-review hardening regressions (`test_code_review_hardening.py`), E2E online client (Tier 1–4), model-free E2E, Tier-5 adversarial, determinism, GPU smoke (including `mycuda`), online GPU, and RealSense D435 hardware tests | Yes |
 | `docs/` | `GUIDE_ZH.md`, `PROJECT_MEMORY.md`, README figures (`docs/images/`), CNOS upstream diff patch | Yes |
 | `assets/objects/` | Online CAD object library (`<name>/mesh/mesh.obj` + optional `symmetry.json`) | Layout README only |
 | `FoundationPose/` | Vendored FoundationPose (CUDA 12.8 / C++17 fixes, C2F registration, LOD rasterization, `B=1..16` CUDA Graphs, `predict_multi` with GPU `occ_roi`, deterministic seeding). NVIDIA non-commercial license | Yes (source only) |
@@ -481,10 +481,10 @@ git -C third_party/sam-3d-objects checkout f91db411c50efee93d8db7aeb323885650f6f
 
 ## Tests
 
-**620 unique tests** across three non-overlapping partitions (**546 passed, 0 failed** without physical RealSense hardware; hardware-only D435 tests skip cleanly when disconnected):
+**626 unique tests** across three strictly non-overlapping partitions (**552 passed, 0 failed** without physical RealSense hardware; hardware-only D435 tests skip cleanly when disconnected):
 
 ```bash
-# 1. Core CPU unit, offline & hardening regression suite (409 passed, 72 GPU-gated skipped):
+# 1. Core CPU unit, offline & hardening regression suite (415 passed, 71 GPU-gated skipped; passes even with CUDA_VISIBLE_DEVICES=""):
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
     --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client \
@@ -497,8 +497,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client
 # 3. GPU, determinism, RealSense D435 HW, Phase 2/3 & mycuda GPU suite (44 passed, 2 HW skipped):
 PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
-    tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py \
-    tests/test_code_review_hardening.py::test_v23_mycuda_rebuilt_extensions_stream_bounds_nan_and_bf16_amp
+    tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py
 ```
 
 ---

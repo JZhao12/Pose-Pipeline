@@ -1,52 +1,8 @@
 # cnosv2 modifications relative to upstream https://github.com/nv-nguyen/cnos @ 298d1f3366171464ca271659f0e2f7a6eb8e39b4
-# Regenerated 2026-12-25. Deleted upstream media/ assets and nested sam2_repo/dinov3_repo are omitted.
+# Regenerated 2026-12-25 (core.fileMode=false). Deleted upstream media/ assets, .DS_Store, and nested sam2_repo/dinov3_repo are omitted.
 
-diff --git a/.gitignore b/.gitignore
-old mode 100644
-new mode 100755
-diff --git a/LICENSE b/LICENSE
-old mode 100644
-new mode 100755
-diff --git a/README.md b/README.md
-old mode 100644
-new mode 100755
-diff --git a/configs/callback/base.yaml b/configs/callback/base.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/callback/checkpoint/base.yaml b/configs/callback/checkpoint/base.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/callback/lr/base.yaml b/configs/callback/lr/base.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/data/bop.yaml b/configs/data/bop.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/download.yaml b/configs/download.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/hydra/hydra_logging/console.yaml b/configs/hydra/hydra_logging/console.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/hydra/hydra_logging/custom.yaml b/configs/hydra/hydra_logging/custom.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/hydra/hydra_logging/rich.yaml b/configs/hydra/hydra_logging/rich.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/hydra/job_logging/console.yaml b/configs/hydra/job_logging/console.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/hydra/job_logging/custom.yaml b/configs/hydra/job_logging/custom.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/hydra/job_logging/rich.yaml b/configs/hydra/job_logging/rich.yaml
-old mode 100644
-new mode 100755
 diff --git a/configs/machine/local.yaml b/configs/machine/local.yaml
-old mode 100644
-new mode 100755
-index 32c6ab8..7b5816c
+index 32c6ab8..7b5816c 100644
 --- a/configs/machine/local.yaml
 +++ b/configs/machine/local.yaml
 @@ -10,4 +10,4 @@ defaults:
@@ -56,9 +12,6 @@ index 32c6ab8..7b5816c
 -root_dir: ${user.local_root_dir}
 \ No newline at end of file
 +root_dir: ${user.local_root_dir}
-diff --git a/configs/machine/slurm.yaml b/configs/machine/slurm.yaml
-old mode 100644
-new mode 100755
 diff --git a/configs/machine/trainer/local.yaml b/configs/machine/trainer/local.yaml
 index 0b9b1cf..db3bbac 100644
 --- a/configs/machine/trainer/local.yaml
@@ -86,9 +39,7 @@ index 2fcb51d..af552c0 100644
  val_check_interval: 1000
  log_every_n_steps: 1
 diff --git a/configs/model/cnos.yaml b/configs/model/cnos.yaml
-old mode 100644
-new mode 100755
-index 9260ca2..f02df0a
+index 9260ca2..f02df0a 100644
 --- a/configs/model/cnos.yaml
 +++ b/configs/model/cnos.yaml
 @@ -1,12 +1,10 @@
@@ -113,14 +64,8 @@ index 9260ca2..f02df0a
 -save_mask: True
 \ No newline at end of file
 +save_mask: True
-diff --git a/configs/model/cnos_fast.yaml b/configs/model/cnos_fast.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/model/descriptor_model/dinov2.yaml b/configs/model/descriptor_model/dinov2.yaml
-old mode 100644
-new mode 100755
 diff --git a/configs/model/descriptor_model/dinov3.yaml b/configs/model/descriptor_model/dinov3.yaml
-new file mode 100755
+new file mode 100644
 index 0000000..502a94f
 --- /dev/null
 +++ b/configs/model/descriptor_model/dinov3.yaml
@@ -144,14 +89,8 @@ index 0000000..502a94f
 +patch_size: 16
 +use_amp: true
 +
-diff --git a/configs/model/segmentor_model/fast_sam.yaml b/configs/model/segmentor_model/fast_sam.yaml
-old mode 100644
-new mode 100755
-diff --git a/configs/model/segmentor_model/sam.yaml b/configs/model/segmentor_model/sam.yaml
-old mode 100644
-new mode 100755
 diff --git a/configs/model/segmentor_model/sam2.yaml b/configs/model/segmentor_model/sam2.yaml
-new file mode 100755
+new file mode 100644
 index 0000000..6e6db31
 --- /dev/null
 +++ b/configs/model/segmentor_model/sam2.yaml
@@ -177,9 +116,7 @@ index 0000000..6e6db31
 +  apply_postprocessing: False
 +
 diff --git a/configs/run_inference.yaml b/configs/run_inference.yaml
-old mode 100644
-new mode 100755
-index 992bbc8..a6ed377
+index 992bbc8..a6ed377 100644
 --- a/configs/run_inference.yaml
 +++ b/configs/run_inference.yaml
 @@ -5,7 +5,3 @@ defaults:
@@ -191,13 +128,8 @@ index 992bbc8..a6ed377
 -name_exp: cnos_exps
 -dataset_name:
 \ No newline at end of file
-diff --git a/configs/run_vis.yaml b/configs/run_vis.yaml
-old mode 100644
-new mode 100755
 diff --git a/configs/user/default.yaml b/configs/user/default.yaml
-old mode 100644
-new mode 100755
-index 17f0655..7b0cce2
+index 17f0655..7b0cce2 100644
 --- a/configs/user/default.yaml
 +++ b/configs/user/default.yaml
 @@ -1,2 +1,2 @@
@@ -207,9 +139,7 @@ index 17f0655..7b0cce2
 +dinov3_repo: ./dinov3_repo
 +sam2_repo: ./sam2_repo
 diff --git a/environment.yml b/environment.yml
-old mode 100644
-new mode 100755
-index e0b43eb..1d7c7e2
+index e0b43eb..1d7c7e2 100644
 --- a/environment.yml
 +++ b/environment.yml
 @@ -7,16 +7,16 @@ channels:
@@ -251,7 +181,7 @@ index e0b43eb..1d7c7e2
 \ No newline at end of file
 +# bop https://github.com/thodan/bop_toolkit.git
 diff --git a/requirements.txt b/requirements.txt
-new file mode 100755
+new file mode 100644
 index 0000000..6ba9108
 --- /dev/null
 +++ b/requirements.txt
@@ -293,61 +223,8 @@ index 0000000..6ba9108
 +# Git dependencies
 +# git+https://github.com/facebookresearch/hand_tracking_toolkit.git
 +
-diff --git a/run_inference.py b/run_inference.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/__init__.py b/segment_anything/__init__.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/automatic_mask_generator.py b/segment_anything/automatic_mask_generator.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/build_sam.py b/segment_anything/build_sam.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/__init__.py b/segment_anything/modeling/__init__.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/common.py b/segment_anything/modeling/common.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/image_encoder.py b/segment_anything/modeling/image_encoder.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/mask_decoder.py b/segment_anything/modeling/mask_decoder.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/prompt_encoder.py b/segment_anything/modeling/prompt_encoder.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/sam.py b/segment_anything/modeling/sam.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/modeling/transformer.py b/segment_anything/modeling/transformer.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/predictor.py b/segment_anything/predictor.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/utils/__init__.py b/segment_anything/utils/__init__.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/utils/amg.py b/segment_anything/utils/amg.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/utils/onnx.py b/segment_anything/utils/onnx.py
-old mode 100644
-new mode 100755
-diff --git a/segment_anything/utils/transforms.py b/segment_anything/utils/transforms.py
-old mode 100644
-new mode 100755
-diff --git a/src/dataloader/base_bop.py b/src/dataloader/base_bop.py
-old mode 100644
-new mode 100755
 diff --git a/src/dataloader/bop.py b/src/dataloader/bop.py
-old mode 100644
-new mode 100755
-index 2bfcb8d..9d435fb
+index 2bfcb8d..9d435fb 100644
 --- a/src/dataloader/bop.py
 +++ b/src/dataloader/bop.py
 @@ -290,7 +290,7 @@ if __name__ == "__main__":
@@ -360,14 +237,31 @@ index 2bfcb8d..9d435fb
          level_templates=0,
          pose_distribution="all",
 diff --git a/src/dataloader/bop_hot3d.py b/src/dataloader/bop_hot3d.py
-old mode 100644
-new mode 100755
-diff --git a/src/dataloader/bop_pbr.py b/src/dataloader/bop_pbr.py
-old mode 100644
-new mode 100755
+index 5628113..cda535d 100644
+--- a/src/dataloader/bop_hot3d.py
++++ b/src/dataloader/bop_hot3d.py
+@@ -137,7 +137,7 @@ if __name__ == "__main__":
+     )
+ 
+     dataset = BaseBOPHOT3D(
+-        root_dir="/home/prithv/workplace/code/hot3d/cnos/cnos/datasets/bop23_challenge/datasets/hot3d",
++        root_dir=os.environ.get("HOT3D_DIR", "./datasets/hot3d"),
+         processing_config=processing_config,
+     )
+ 
 diff --git a/src/dataloader/hot3d/clip_util.py b/src/dataloader/hot3d/clip_util.py
-old mode 100644
-new mode 100755
+index f8abde5..7c48e93 100644
+--- a/src/dataloader/hot3d/clip_util.py
++++ b/src/dataloader/hot3d/clip_util.py
+@@ -413,7 +413,7 @@ def decode_binary_mask_rle(data: Dict[str, Any]) -> np.ndarray:
+ 
+     starts = np.asarray(data["rle"][0:][::2]) - 1
+     ends = starts + np.asarray(data["rle"][1:][::2])
+-    mask = np.zeros(data["height"] * data["width"], dtype=np.bool)
++    mask = np.zeros(data["height"] * data["width"], dtype=bool)
+     for lo, hi in zip(starts, ends):
+         mask[lo:hi] = True
+ 
 diff --git a/src/model/detector.py b/src/model/detector.py
 index 7025996..0770e00 100644
 --- a/src/model/detector.py
@@ -1779,42 +1673,6 @@ index c7d8c13..409cc7e 100644
 +                result_with_score_distribution["score_distribution"] = detections["score_distribution"][idx_det].tolist()
 +                results_with_score_distribution.append(result_with_score_distribution)
      return results, results_with_score_distribution
-diff --git a/src/poses/create_template_poses.py b/src/poses/create_template_poses.py
-old mode 100644
-new mode 100755
-diff --git a/src/poses/find_neighbors.py b/src/poses/find_neighbors.py
-old mode 100644
-new mode 100755
-diff --git a/src/poses/fps.py b/src/poses/fps.py
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/cam_poses_level0.npy b/src/poses/predefined_poses/cam_poses_level0.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/cam_poses_level1.npy b/src/poses/predefined_poses/cam_poses_level1.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/cam_poses_level2.npy b/src/poses/predefined_poses/cam_poses_level2.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/idx_all_level0_in_level2.npy b/src/poses/predefined_poses/idx_all_level0_in_level2.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/idx_all_level1_in_level2.npy b/src/poses/predefined_poses/idx_all_level1_in_level2.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/idx_all_level2_in_level2.npy b/src/poses/predefined_poses/idx_all_level2_in_level2.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/obj_poses_level0.npy b/src/poses/predefined_poses/obj_poses_level0.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/obj_poses_level1.npy b/src/poses/predefined_poses/obj_poses_level1.npy
-old mode 100644
-new mode 100755
-diff --git a/src/poses/predefined_poses/obj_poses_level2.npy b/src/poses/predefined_poses/obj_poses_level2.npy
-old mode 100644
-new mode 100755
 diff --git a/src/poses/pyrender.py b/src/poses/pyrender.py
 index dbf8791..44502de 100644
 --- a/src/poses/pyrender.py
@@ -2002,12 +1860,6 @@ index dbf8791..44502de 100644
          light_itensity=args.light_itensity,
          re_center_transform=re_center_transform,
      )
-diff --git a/src/poses/utils.py b/src/poses/utils.py
-old mode 100644
-new mode 100755
-diff --git a/src/scripts/download_bop_classic.py b/src/scripts/download_bop_classic.py
-old mode 100644
-new mode 100755
 diff --git a/src/scripts/download_bop_h3.py b/src/scripts/download_bop_h3.py
 index 3458d66..2bd7a77 100644
 --- a/src/scripts/download_bop_h3.py
@@ -2058,18 +1910,6 @@ index 3458d66..2bd7a77 100644
      logging.info("Dataset extracted")
  
  
-diff --git a/src/scripts/download_fastsam.py b/src/scripts/download_fastsam.py
-old mode 100644
-new mode 100755
-diff --git a/src/scripts/download_modelfree_onboarding_bop_h3.py b/src/scripts/download_modelfree_onboarding_bop_h3.py
-old mode 100644
-new mode 100755
-diff --git a/src/scripts/download_sam.py b/src/scripts/download_sam.py
-old mode 100644
-new mode 100755
-diff --git a/src/scripts/download_train_pbr_bop23.py b/src/scripts/download_train_pbr_bop23.py
-old mode 100644
-new mode 100755
 diff --git a/src/scripts/download_train_pbr_bop24.py b/src/scripts/download_train_pbr_bop24.py
 index e1e2f80..3663bd3 100644
 --- a/src/scripts/download_train_pbr_bop24.py
@@ -2147,9 +1987,6 @@ index e1e2f80..3663bd3 100644
      logging.info(f"Dataset downloaded to {local_dir}")
  
  
-diff --git a/src/scripts/extract_bop.sh b/src/scripts/extract_bop.sh
-old mode 100644
-new mode 100755
 diff --git a/src/scripts/inference_custom.py b/src/scripts/inference_custom.py
 index cb34e58..92b7d3d 100644
 --- a/src/scripts/inference_custom.py
@@ -2375,7 +2212,7 @@ index cb34e58..92b7d3d 100644
 \ No newline at end of file
 +    run_inference(args.template_dir, args.rgb_path, args.mask_path, num_max_dets=args.num_max_dets, conf_threshold=args.conf_threshold, stability_score_thresh=args.stability_score_thresh)
 diff --git a/src/scripts/inference_pipeline.sh b/src/scripts/inference_pipeline.sh
-new file mode 100755
+new file mode 100644
 index 0000000..2ae6da9
 --- /dev/null
 +++ b/src/scripts/inference_pipeline.sh
@@ -2460,12 +2297,6 @@ index 0000000..9a95e4e
 +    ./src/poses/predefined_poses/obj_poses_level0.npy \
 +    "${OUTPUT_DIR}" \
 +    0 False "${LIGHTING_ITENSITY}" "${RADIUS}"
-diff --git a/src/scripts/render_template_with_pyrender.py b/src/scripts/render_template_with_pyrender.py
-old mode 100644
-new mode 100755
-diff --git a/src/scripts/run_hot3d_visualizer.py b/src/scripts/run_hot3d_visualizer.py
-old mode 100644
-new mode 100755
 diff --git a/src/scripts/run_inference_custom.sh b/src/scripts/run_inference_custom.sh
 index 70c82d5..313b906 100644
 --- a/src/scripts/run_inference_custom.sh
@@ -2481,12 +2312,6 @@ index 70c82d5..313b906 100644
 +cd "${CNOS_ROOT}"
 +
 +python -m src.scripts.inference_custom --template_dir "${OUTPUT_DIR}" --rgb_path "${RGB_PATH}" --mask_path "${MASK_PATH}" --stability_score_thresh 0.8
-diff --git a/src/scripts/visualize.py b/src/scripts/visualize.py
-old mode 100644
-new mode 100755
-diff --git a/src/scripts/visualize_detectron2.py b/src/scripts/visualize_detectron2.py
-old mode 100644
-new mode 100755
 diff --git a/src/utils/bbox_utils.py b/src/utils/bbox_utils.py
 index f754f3b..5ffc522 100644
 --- a/src/utils/bbox_utils.py
@@ -2652,14 +2477,8 @@ index f754f3b..5ffc522 100644
 -    return mask
 \ No newline at end of file
 +    return mask
-diff --git a/src/utils/inout.py b/src/utils/inout.py
-old mode 100644
-new mode 100755
-diff --git a/src/utils/logging.py b/src/utils/logging.py
-old mode 100644
-new mode 100755
 diff --git a/src/utils/trimesh_utils.py b/src/utils/trimesh_utils.py
-index 84780d6..1d420dd 100644
+index 84780d6..e133bce 100644
 --- a/src/utils/trimesh_utils.py
 +++ b/src/utils/trimesh_utils.py
 @@ -19,12 +19,21 @@ def get_bbox_from_mesh(mesh):
@@ -2686,12 +2505,17 @@ index 84780d6..1d420dd 100644
          result = trimesh.util.concatenate(
              [
                  trimesh.Trimesh(vertices=m.vertices, faces=m.faces)
-diff --git a/src/utils/visualization_detectron2.py b/src/utils/visualization_detectron2.py
-old mode 100644
-new mode 100755
-diff --git a/src/utils/visualization_utils.py b/src/utils/visualization_utils.py
-old mode 100644
-new mode 100755
-diff --git a/src/utils/weight.py b/src/utils/weight.py
-old mode 100644
-new mode 100755
+@@ -75,10 +84,9 @@ def AABB_to_OBB(AABB):
+ 
+ 
+ if __name__ == "__main__":
+-    mesh_path = (
+-        "/media/nguyen/Data/dataset/ShapeNet/ShapeNetCore.v2/"
+-        "03001627/1016f4debe988507589aae130c1f06fb/models/model_normalized.obj"
+-    )
++    import os
++
++    mesh_path = os.environ.get("CNOS_DEMO_MESH", "./datasets/demo/model_normalized.obj")
+     mesh = load_mesh(mesh_path)
+     bbox = get_bbox_from_mesh(mesh)
+     # create a visualization scene with rays, hits, and mesh
