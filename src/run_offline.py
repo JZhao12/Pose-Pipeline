@@ -340,9 +340,9 @@ def pose_track(
         prompt_bbox: str | tuple[float, float, float, float] | None = None,
         prompt_points: str | None = None,
         mask_path: str | None = None,
-        onboarding_frames: int = 60,
-        nom_steps: int = 500,
-        mesh_resolution: float = 0.005,
+        onboarding_frames: int = DEFAULT_MF_MAX_ONBOARDING_FRAMES,
+        nom_steps: int = DEFAULT_MF_NOM_STEPS,
+        mesh_resolution: float = DEFAULT_MF_MESH_RESOLUTION,
         save_reconstructed_mesh: bool = True,
         recon_method: str = "auto",
         pose_method: str = "auto",
@@ -359,10 +359,10 @@ def pose_track(
     min_req_frames = 2
     if mode == "model-free":
         if not isinstance(recon_method, str) or recon_method not in (
-            "auto", "2dgs", "tsdf_nvdiffrast", "sam3d", "bundlesdf"
+            "auto", "2dgs", "tsdf_nvdiffrast", "sam3d", "sam3d_hybrid", "bundlesdf"
         ):
             raise ValueError(
-                f"recon_method 必须为 'auto'/'2dgs'/'tsdf_nvdiffrast'/'sam3d'/'bundlesdf'，收到 {recon_method!r}"
+                f"recon_method 必须为 'auto'/'2dgs'/'tsdf_nvdiffrast'/'sam3d'/'sam3d_hybrid'/'bundlesdf'，收到 {recon_method!r}"
             )
         if not isinstance(pose_method, str) or pose_method not in (
             "auto", "vggt", "loftr_icp", "icp_sift"
@@ -379,7 +379,7 @@ def pose_track(
         ):
             raise ValueError(f"onboarding_keyframes 必须为 >= 2 的整数，收到 {onboarding_keyframes!r}")
 
-        single_view_allowed = (recon_method == "sam3d") or bool(allow_single_view)
+        single_view_allowed = (recon_method in ("sam3d", "sam3d_hybrid")) or bool(allow_single_view)
         min_req_frames = 1 if single_view_allowed else 2
 
         if (
@@ -805,7 +805,7 @@ if __name__ == "__main__":
         "--mesh_resolution", "--mesh-resolution",
         dest="mesh_resolution",
         type=float,
-        default=0.005,
+        default=DEFAULT_MF_MESH_RESOLUTION,
         help="marching cubes voxel resolution in meters for model-free mesh extraction",
     )
     parser.add_argument(

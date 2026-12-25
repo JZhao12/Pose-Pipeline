@@ -55,11 +55,37 @@ def discover_scenes(split_dir: str, scenes_filter: Optional[List[str]] = None) -
     return wanted
 
 
-def _is_scene_complete(results_dir: str, expected_frames: int, mask_source: Optional[str] = None) -> bool:
+_OOM_LOG_MARKERS = ("CUDA out of memory", "OutOfMemoryError")
+
+
+def _log_has_oom(log_path: str) -> bool:
+    if not os.path.isfile(log_path):
+        return False
+    try:
+        with open(log_path, "r", errors="ignore") as f:
+            txt = f.read()
+        return any(marker in txt for marker in _OOM_LOG_MARKERS)
+    except OSError:
+        return False
+
+
+def _is_scene_complete(
+    results_dir: str,
+    expected_frames: int,
+    mask_source: Optional[str] = None,
+    *,
+    est_refine_iter: Optional[int] = None,
+    track_refine_iter: Optional[int] = None,
+    kf_scale: Optional[float] = None,
+    seed: Optional[int] = None,
+    obj_ids: Optional[List[int]] = None,
+) -> bool:
     eval_path = os.path.join(results_dir, "eval.json")
     csv_path = os.path.join(results_dir, "bop_results.csv")
     fids_path = os.path.join(results_dir, "frame_ids.txt")
     if not (os.path.isfile(eval_path) and os.path.isfile(csv_path) and os.path.isfile(fids_path)):
+        return False
+    if _log_has_oom(os.path.join(results_dir, "run.log")):
         return False
     try:
         with open(fids_path, "r") as f:
@@ -72,7 +98,29 @@ def _is_scene_complete(results_dir: str, expected_frames: int, mask_source: Opti
             return False
         if mask_source is not None and ev.get("mask_source") != mask_source:
             return False
-    except (OSError, ValueError, json.JSONDecodeError):
+        if est_refine_iter is not None and "est_refine_iter" in ev:
+            if int(ev["est_refine_iter"]) != int(est_refine_iter):
+                return False
+        if track_refine_iter is not None and "track_refine_iter" in ev:
+            if int(ev["track_refine_iter"]) != int(track_refine_iter):
+                return False
+        if kf_scale is not None and "kf_scale" in ev:
+            if abs(float(ev["kf_scale"]) - float(kf_scale)) > 1e-9:
+                return False
+        if seed is not None and "seed" in ev:
+            if int(ev["seed"]) != int(seed):
+                return False
+        if obj_ids is not None and "obj_ids" in ev:
+            ev_oids = ev["obj_ids"]
+            if ev_oids is None or [int(x) for x in ev_oids] != [int(x) for x in obj_ids]:
+                return False
+        objects = ev.get("objects", {})
+        if isinstance(objects, dict) and objects:
+            total_gt = sum(int(o.get("n_frames_gt", 0) or 0) for o in objects.values() if isinstance(o, dict))
+            total_valid = sum(int(o.get("n_valid", 0) or 0) for o in objects.values() if isinstance(o, dict))
+            if (total_gt > 0 or expected_frames > 0) and total_valid <= 0:
+                return False
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return False
     return True
 
@@ -80,7 +128,13 @@ def _is_scene_complete(results_dir: str, expected_frames: int, mask_source: Opti
 def _run_and_log(cmd: List[str], log_path: str, append: bool = False) -> None:
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     mode = "a" if append else "w"
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("OMP_NUM_THREADS", "1")
+    env.setdefault("OPENBLAS_NUM_THREADS", "1")
+    env.setdefault("MKL_NUM_THREADS", "1")
+    env.setdefault("NUMEXPR_NUM_THREADS", "1")
+    oom_detected = False
     with open(log_path, mode) as log_f:
         log_f.write(f"$ {' '.join(cmd)}\n")
         log_f.flush()
@@ -96,9 +150,13 @@ def _run_and_log(cmd: List[str], log_path: str, append: bool = False) -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
             log_f.write(line)
+            if not oom_detected and any(marker in line for marker in _OOM_LOG_MARKERS):
+                oom_detected = True
         ret = proc.wait()
         if ret != 0:
             raise RuntimeError(f"命令退出码 {ret}：{' '.join(cmd)}（详见 {log_path}）")
+        if oom_detected:
+            raise RuntimeError(f"子进程日志检测到 CUDA OutOfMemoryError（退出码 0 疑似静默失败）：{' '.join(cmd)}（详见 {log_path}）")
 
 
 def aggregate_results(
@@ -356,7 +414,14 @@ def main():
         scene_dirs.append((scene_name, res_dir))
 
         t0 = time.time()
-        if args.resume and _is_scene_complete(res_dir, expected_frames, mask_source=args.mask_source):
+        complete_kwargs = dict(
+            mask_source=args.mask_source,
+            est_refine_iter=args.est_refine_iter,
+            track_refine_iter=args.track_refine_iter,
+            kf_scale=args.kf_scale,
+            seed=args.seed,
+        )
+        if args.resume and _is_scene_complete(res_dir, expected_frames, **complete_kwargs):
             print(f"[{idx}/{len(scenes)}] 跳过已完成场景 {scene_name} ({expected_frames} 帧)", flush=True)
         else:
             print(f"[{idx}/{len(scenes)}] 开始评估场景 {scene_name} ({expected_frames} 帧, mask_source={args.mask_source})...", flush=True)
@@ -375,7 +440,7 @@ def main():
                 "--no_vis",
             ]
             _run_and_log(cmd, log_path, append=False)
-            if not _is_scene_complete(res_dir, expected_frames, mask_source=args.mask_source):
+            if not _is_scene_complete(res_dir, expected_frames, **complete_kwargs):
                 raise RuntimeError(f"场景 {scene_name} 输出不完整，预期 {expected_frames} 帧")
             print(f"[{idx}/{len(scenes)}] 完成场景 {scene_name}，耗时 {time.time() - t0:.1f}s", flush=True)
 

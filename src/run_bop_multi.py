@@ -399,6 +399,8 @@ def pose_track(
                         try:
                             poses_frame[k] = tr.register(color, depth, K, obj_mask, est_refine_iter)
                             registered[k] = True
+                        except torch.cuda.OutOfMemoryError:
+                            raise
                         except RuntimeError as e:
                             logging.warning(f"frame {frame_str} {names[k]} register 失败，保持未注册：{e}")
                             poses_frame[k] = None
@@ -494,6 +496,8 @@ def pose_track(
                             try:
                                 pose_rec = tracks[k].register(color, depth, K, det_bin, est_refine_iter)
                                 registered[k] = True
+                            except torch.cuda.OutOfMemoryError:
+                                raise
                             except RuntimeError as e:
                                 logging.warning(f"frame {frame_str} {names[k]} 动态 register 失败：{e}")
                                 pose_rec = None
@@ -678,8 +682,20 @@ def pose_track(
     write_bop_csv(os.path.join(results_dir, "bop_results.csv"), bop_rows)
     with open(os.path.join(results_dir, "eval.json"), "w") as f:
         json.dump({
-            "dataset_root": dataset_root, "scene": scene_name, "mask_source": mask_source,
-            "frame_ids": [int(v) for v in frame_ids], "objects": objects_eval,
+            "dataset_root": dataset_root,
+            "scene": scene_name,
+            "mask_source": mask_source,
+            "est_refine_iter": int(est_refine_iter),
+            "track_refine_iter": int(track_refine_iter),
+            "kf_scale": float(kf_scale),
+            "seed": int(seed),
+            "deterministic": bool(
+                hasattr(torch, "are_deterministic_algorithms_enabled")
+                and torch.are_deterministic_algorithms_enabled()
+            ),
+            "obj_ids": [int(v) for v in obj_ids] if obj_ids is not None else None,
+            "frame_ids": [int(v) for v in frame_ids],
+            "objects": objects_eval,
         }, f, indent=2, ensure_ascii=False)
 
     torch.cuda.empty_cache()

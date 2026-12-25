@@ -112,6 +112,8 @@ class KalmanFilter6D:
             self.sym_axis_meas_std_rad = self._compute_default_sym_axis_meas_std()
 
         self._sym_proj_obj = None
+        self._sym_basis_dim = 0
+        self._primary_sym_axis = None
         self.continuous_axes = np.zeros((0, 3), dtype=np.float64)
         if continuous_axes is not None:
             axes = np.asarray(continuous_axes, dtype=np.float64)
@@ -131,6 +133,10 @@ class KalmanFilter6D:
                 basis = vt[s_vals > 1e-6]
                 if len(basis) > 0:
                     self._sym_proj_obj = self._symmetrize(basis.T @ basis)
+                    self._sym_basis_dim = int(len(basis))
+                    if len(basis) == 1:
+                        ax = basis[0]
+                        self._primary_sym_axis = ax / float(np.linalg.norm(ax))
                     self.continuous_axes = unit_axes
 
     def _compute_default_sym_axis_meas_std(self) -> float:
@@ -171,11 +177,44 @@ class KalmanFilter6D:
         z = float(mean[2])
         return max(abs(z), 1e-2) if np.isfinite(z) else 1e-2
 
+    def _align_measurement_rot(self, R_nom: np.ndarray, R_meas: np.ndarray) -> np.ndarray:
+        """在 SO(3) 上将观测旋转按物体连续对称群规范对齐到距名义旋转最近的等价姿态。
+
+        对单连续对称轴 a（物体坐标系），最大化 trace(R_nom^T @ R_meas @ Exp(phi * a))
+        有解析闭式解 phi* = atan2(B, A)，彻底消除大自旋角向正交倾角轴的非线性交叉耦合。
+        对 3 维完整球对称（trace >= 2.5）直接对齐至 R_nom；对 2 维正交子空间保持切空间各向异性投影契约。
+        """
+        if self._sym_proj_obj is None:
+            return R_meas
+        basis_dim = int(getattr(self, "_sym_basis_dim", 0))
+        if basis_dim >= 3 or float(np.trace(self._sym_proj_obj)) >= 2.5:
+            return R_nom
+        if basis_dim != 1:
+            return R_meas
+        axis = getattr(self, "_primary_sym_axis", None)
+        if axis is None:
+            eigvals, eigvecs = np.linalg.eigh(self._sym_proj_obj)
+            axis = eigvecs[:, int(np.argmax(eigvals))]
+            axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+        Q = R_nom.T @ R_meas
+        A = float(np.trace(Q) - float(axis @ Q @ axis))
+        B = float(
+            (Q[1, 2] - Q[2, 1]) * axis[0]
+            + (Q[2, 0] - Q[0, 2]) * axis[1]
+            + (Q[0, 1] - Q[1, 0]) * axis[2]
+        )
+        phi = float(np.arctan2(B, A)) if np.hypot(A, B) > 1e-12 else 0.0
+        return R_meas @ Rotation.from_rotvec(phi * axis).as_matrix()
+
     def residual(self, mean, measurement):
-        """观测 ⊟ 名义状态：[t_m - t, Log(R_m R^{-1})]，旋转部分为切空间小量。"""
+        """观测 ⊟ 名义状态：[t_m - t, Log(R_m_aligned R^{-1})]，旋转部分为切空间小量。"""
         m = np.asarray(measurement, dtype=np.float64).reshape(6)
         d_t = m[:3] - mean[:3]
-        d_theta = (self._rot(m[3:6]) * self._rot(mean[3:6]).inv()).as_rotvec()
+        R_nom = self._rot(mean[3:6]).as_matrix()
+        R_meas = self._rot(m[3:6]).as_matrix()
+        if self._sym_proj_obj is not None:
+            R_meas = self._align_measurement_rot(R_nom, R_meas)
+        d_theta = Rotation.from_matrix(R_meas @ R_nom.T).as_rotvec()
         return np.r_[d_t, d_theta]
 
     def _apply_correction(self, mean, delta):

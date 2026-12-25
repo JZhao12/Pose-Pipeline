@@ -265,7 +265,7 @@ def is_symmetric(info):
 
 # ---------- 误差 ----------
 def pose_errors(T_est, T_gt, sym_tfs=None):
-    """对称感知的平移误差（米）与旋转误差（弧度）：对所有对称变换 S 取 T_gt @ S 后各自取最小。"""
+    """对称感知的平移误差（米）与旋转误差（弧度）：在对称集上选取同一最优对称变换 S，返回其对应的 (t_err, r_err)。"""
     T_est = to_numpy_mat(T_est)
     T_gt = to_numpy_mat(T_gt)
     if sym_tfs is None:
@@ -282,8 +282,11 @@ def pose_errors(T_est, T_gt, sym_tfs=None):
     t_sym = np.einsum("ij,nj->ni", R_gt, sym_tfs[:, :3, 3]) + t_gt
     t_errs = np.linalg.norm(T_est[:3, 3] - t_sym, axis=1)
     traces = np.einsum("ij,nij->n", T_est[:3, :3], R_sym)
-    r_err = float(np.arccos(np.clip((float(np.max(traces)) - 1.0) * 0.5, -1.0, 1.0)))
-    return float(np.min(t_errs)), r_err
+    r_errs = np.arccos(np.clip((traces - 1.0) * 0.5, -1.0, 1.0))
+    # 选取最小化联合位姿误差的单一对称变换索引 k*，避免平移与旋转分别挑选互不兼容的对称变换
+    joint_cost = (t_errs / 0.05) ** 2 + (r_errs / np.deg2rad(15.0)) ** 2
+    best_idx = int(np.argmin(joint_cost))
+    return float(t_errs[best_idx]), float(r_errs[best_idx])
 
 
 def _transform(T, pts):
