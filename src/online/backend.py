@@ -382,17 +382,27 @@ class TrackingModelPool:
         return self.scorer is not None and self.tracker_2d is not None
 
     def offload_to_cpu(self) -> None:
-        """将 FoundationPose (Scorer/Refiner) 与 Cutie 卸载至 CPU，为 SAM 3D / 多视角重建腾出显存。"""
-        if getattr(self, "_offloaded", False):
-            return
+        """将 FoundationPose (Scorer/Refiner) 与 Cutie 卸载至 CPU，为 SAM 3D / 多视角重建腾出显存。
+
+        逐组件卸载而非被单一 `_offloaded` 标志短路，避免首轮仅加载 Cutie 后新加载的 Scorer/Refiner 漏卸载。
+        """
         try:
             import torch
-            if self.scorer is not None and getattr(self.scorer, "model", None) is not None:
-                self.scorer.model.to("cpu")
-            if self.refiner is not None and getattr(self.refiner, "model", None) is not None:
-                self.refiner.model.to("cpu")
-                if hasattr(self.refiner, "_b1_graph_cache") and isinstance(self.refiner._b1_graph_cache, dict):
+
+            if self.scorer is not None:
+                clear_s = getattr(self.scorer, "clear_runtime_caches", None)
+                if callable(clear_s):
+                    clear_s()
+                if getattr(self.scorer, "model", None) is not None:
+                    self.scorer.model.to("cpu")
+            if self.refiner is not None:
+                clear_r = getattr(self.refiner, "clear_runtime_caches", None)
+                if callable(clear_r):
+                    clear_r()
+                elif hasattr(self.refiner, "_b1_graph_cache") and isinstance(self.refiner._b1_graph_cache, dict):
                     self.refiner._b1_graph_cache.clear()
+                if getattr(self.refiner, "model", None) is not None:
+                    self.refiner.model.to("cpu")
             if self.tracker_2d is not None and callable(getattr(self.tracker_2d, "offload_to_cpu", None)):
                 self.tracker_2d.offload_to_cpu()
             self._offloaded = True
@@ -419,6 +429,8 @@ class TrackingModelPool:
         if self.tracker_2d is not None:
             if callable(getattr(self.tracker_2d, "restore_to_gpu", None)):
                 self.tracker_2d.restore_to_gpu()
+            if self.scorer is None and self.refiner is None:
+                self._offloaded = False
             return self.tracker_2d
 
         fp_path = os.path.join(REPO_ROOT, "FoundationPose")
@@ -442,6 +454,8 @@ class TrackingModelPool:
         if has_vk or "max_internal_size" in cutie_params:
             cutie_kwargs["max_internal_size"] = 480
         self.tracker_2d = Cutie(**cutie_kwargs)
+        if self.scorer is None and self.refiner is None:
+            self._offloaded = False
         return self.tracker_2d
 
     def ensure_loaded(self, status_cb: Optional[Callable[[str], None]] = None) -> None:
@@ -477,6 +491,9 @@ class TrackingModelPool:
             if has_vk or "max_internal_size" in cutie_params:
                 cutie_kwargs["max_internal_size"] = 480
             self.tracker_2d = Cutie(**cutie_kwargs)
+        elif callable(getattr(self.tracker_2d, "restore_to_gpu", None)):
+            self.tracker_2d.restore_to_gpu()
+        self._offloaded = False
         self._object_track_cls = ObjectTrack
         if status_cb:
             try:
@@ -1414,6 +1431,31 @@ class OnlinePoseBackend:
         with self._lock:
             if self.is_running():
                 return
+            prev_threads = [
+                t for t in (self._camera_thread, self._worker_thread, self._vis_thread)
+                if t is not None and t.is_alive()
+            ]
+            if prev_threads:
+                self._stop_evt.set()
+                self._frame_cond.notify_all()
+        if prev_threads:
+            with self._vis_cond:
+                self._vis_stop = True
+                self._vis_cond.notify_all()
+            deadline = time.monotonic() + 5.0
+            for t in prev_threads:
+                remain = deadline - time.monotonic()
+                if remain > 0.0:
+                    t.join(timeout=remain)
+            still_alive = [t.name for t in prev_threads if t.is_alive()]
+            if still_alive:
+                raise RuntimeError(
+                    f"上一轮在线后台线程尚未退出（{', '.join(still_alive)}），拒绝重复启动以避免双 GPU Worker 并发。"
+                )
+
+        with self._lock:
+            if self.is_running():
+                return
             self._stop_evt.clear()
             self._recon_cancel_evt.clear()
             self._drain_cmd_queue()
@@ -1759,7 +1801,7 @@ class OnlinePoseBackend:
 
     @staticmethod
     def _compute_azimuth_coverage(cam_poses: np.ndarray, total_bins: int = 12) -> Tuple[int, float]:
-        """根据预览相机位姿估计 360° 视角方位覆盖扇区数与百分比（兼容水平转台与手持翻转，带极点半径门控防静止抖动虚报）。"""
+        """根据预览相机位姿估计 360° 视角方位覆盖扇区数与百分比（兼容水平 XZ、垂直 YZ 及任意斜大圆绕拍，防正面浅锥虚报）。"""
         arr = np.asarray(cam_poses, dtype=np.float64)
         if arr.ndim != 3 or arr.shape[0] == 0 or arr.shape[1:] != (4, 4):
             return 0, 0.0
@@ -1771,25 +1813,51 @@ class OnlinePoseBackend:
             return 0, 0.0
         v = vecs[valid]
         vn = norms[valid]
+        u = v / vn[:, None]
         bins = max(4, int(total_bins))
-        # 赤道投影半径门控：仅当该平面内投影长度 >= 0.35 * norm 才计入该平面方位角，杜绝正对光轴轻微抖动在极点虚报 100%
-        r_xz = np.hypot(v[:, 0], v[:, 2])
-        m_xz = r_xz >= 0.35 * vn
-        if np.any(m_xz):
-            ang_xz = np.arctan2(v[m_xz, 0], v[m_xz, 2])
-            b_xz = np.unique(np.round((ang_xz + np.pi) / (2.0 * np.pi) * bins).astype(int) % bins)
-            n_xz = len(b_xz)
-        else:
-            n_xz = 0
-        r_xy = np.hypot(v[:, 0], v[:, 1])
-        m_xy = r_xy >= 0.35 * vn
-        if np.any(m_xy):
-            ang_xy = np.arctan2(v[m_xy, 1], v[m_xy, 0])
-            b_xy = np.unique(np.round((ang_xy + np.pi) / (2.0 * np.pi) * bins).astype(int) % bins)
-            n_xy = len(b_xy)
-        else:
-            n_xy = 0
-        n_cov = int(min(bins, max(1 if len(v) > 0 else 0, n_xz, n_xy)))
+        if len(u) == 1:
+            return 1, round(100.0 / float(bins), 1)
+
+        # 最大两两视角球面张角（度）与围绕平均视线的锥角检查，杜绝 22° 正面画圈浅锥虚报 100%
+        cos_mat = np.clip(u @ u.T, -1.0, 1.0)
+        max_span_deg = float(np.rad2deg(np.arccos(float(np.min(cos_mat)))))
+        mean_vec = np.mean(u, axis=0)
+        mean_norm = float(np.linalg.norm(mean_vec))
+        narrow_cone_cap = bins
+        if mean_norm > 1e-6:
+            mean_dir = mean_vec / mean_norm
+            min_cos_to_mean = float(np.min(np.clip(u @ mean_dir, -1.0, 1.0)))
+            half_cone_deg = float(np.rad2deg(np.arccos(min_cos_to_mean)))
+            if half_cone_deg < 35.0:
+                narrow_cone_cap = max(1, int(np.ceil(max_span_deg / (360.0 / float(bins)))))
+
+        def _plane_bins(e1: np.ndarray, e2: np.ndarray) -> int:
+            p1 = u @ e1
+            p2 = u @ e2
+            r_proj = np.hypot(p1, p2)
+            # 严格赤道带门控 >= 0.70（距大圆平面极角 <= 45°），22° 浅锥在 XY 平面 r_proj<=0.38 被完全滤除
+            m = r_proj >= 0.70
+            if not np.any(m):
+                return 0
+            ang = np.arctan2(p2[m], p1[m])
+            b = np.unique(np.round((ang + np.pi) / (2.0 * np.pi) * bins).astype(int) % bins)
+            return int(len(b))
+
+        # 同时评估标准正交平面（XZ 水平转台、YZ 垂直翻转、XY 正面绕轴）与二阶矩主大圆平面
+        plane_candidates: List[Tuple[np.ndarray, np.ndarray]] = [
+            (np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])),  # XZ
+            (np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0])),  # YZ
+            (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0])),  # XY
+        ]
+        try:
+            _, _, vt = np.linalg.svd(u, full_matrices=False)
+            if vt.shape[0] >= 2:
+                plane_candidates.append((vt[0], vt[1]))
+        except np.linalg.LinAlgError:
+            pass
+
+        best_plane_bins = max((_plane_bins(e1, e2) for e1, e2 in plane_candidates), default=0)
+        n_cov = int(min(bins, narrow_cone_cap, max(1, best_plane_bins)))
         return n_cov, round(100.0 * float(n_cov) / float(bins), 1)
 
     @staticmethod
@@ -2308,8 +2376,8 @@ class OnlinePoseBackend:
                     f"当前处于 {self._state.value} 状态，请先调用 start_onboarding() 进入 ONBOARDING 状态。"
                 )
 
+            deadline = time.monotonic() + max(0.0, float(timeout_s))
             if wait_new and self._latest_frame_seq <= self._onboarding_last_seq:
-                deadline = time.monotonic() + max(0.0, float(timeout_s))
                 while (
                     self._latest_frame_seq <= self._onboarding_last_seq
                     and not self._stop_evt.is_set()
@@ -2319,6 +2387,24 @@ class OnlinePoseBackend:
                     if remain <= 0.0:
                         break
                     self._frame_cond.wait(timeout=min(0.05, remain))
+
+            # 若 Live Cutie 正在追踪最新帧，在剩余超时窗口内短暂等待其完成当前帧掩码推理，避免异步竞态落空为 None
+            if (
+                wait_new
+                and self._latest_frame_seq > self._onboarding_last_seq
+                and self._live_cutie_active
+                and self._live_cutie_frame_seq < self._latest_frame_seq
+            ):
+                while (
+                    self._live_cutie_active
+                    and self._live_cutie_frame_seq < self._latest_frame_seq
+                    and not self._stop_evt.is_set()
+                    and self._state == OnlineState.ONBOARDING
+                ):
+                    remain = deadline - time.monotonic()
+                    if remain <= 0.0:
+                        break
+                    self._frame_cond.wait(timeout=min(0.02, remain))
 
             if self._stop_evt.is_set() or self._state == OnlineState.STOPPED:
                 raise RuntimeError("在线后端已停止。")
@@ -2665,12 +2751,17 @@ class OnlinePoseBackend:
                 self._captured_frame = None
                 self._captured_frame_seq = -1
                 self._captured_mask = None
+                self._captured_masks = {}
+                self._last_redetect_ts_by_obj = {}
                 self._set_seg_overlay_locked(None)
                 self._clear_live_cutie_locked()
                 self._last_cnos_score = None
                 self._last_cnos_ms = None
                 self._last_pose = None
                 self._last_bbox = list(LOST_BBOX)
+                self._last_poses = {n: None for n in self._active_objects}
+                self._last_bboxes = {n: list(LOST_BBOX) for n in self._active_objects}
+                self._last_fail_counts = {n: 0 for n in self._active_objects}
                 self._last_latency_ms = 0.0
                 self._last_fail_count = 0
                 self._tracking_fps = 0.0
@@ -2814,6 +2905,8 @@ class OnlinePoseBackend:
             deadline = time.monotonic() + 2.0
             while self.state == OnlineState.TRACKING and time.monotonic() < deadline:
                 time.sleep(0.02)
+            if self.state == OnlineState.TRACKING:
+                raise RuntimeError("等待停止当前追踪超时，未写入模型文件，请稍后重试保存并加入多物体。")
 
         out_path = self.save_reconstructed_object(valid_name, overwrite=overwrite)
 
@@ -3395,21 +3488,25 @@ class OnlinePoseBackend:
         if not np.any(m01):
             return None
 
-        if self._pool.tracker_2d is None:
-            if hasattr(self._pool, "ensure_tracker_2d"):
-                try:
-                    self._pool.ensure_tracker_2d(status_cb=self._emit_status)
-                except Exception as e:
-                    logging.warning(f"懒加载 Cutie 失败，实时 2D 掩码将暂不可用：{e}")
-                    self._worker_cutie_gen = live_gen
-                    self._worker_cutie_initialized = False
-                    self._worker_cutie_failed = True
-                    return None
-            else:
+        if hasattr(self._pool, "ensure_tracker_2d"):
+            try:
+                self._pool.ensure_tracker_2d(status_cb=self._emit_status)
+            except Exception as e:
+                logging.warning(f"懒加载/恢复 Cutie 失败，实时 2D 掩码将暂不可用：{e}")
                 self._worker_cutie_gen = live_gen
                 self._worker_cutie_initialized = False
                 self._worker_cutie_failed = True
                 return None
+        elif self._pool.tracker_2d is None:
+            self._worker_cutie_gen = live_gen
+            self._worker_cutie_initialized = False
+            self._worker_cutie_failed = True
+            return None
+        elif callable(getattr(self._pool.tracker_2d, "restore_to_gpu", None)):
+            try:
+                self._pool.tracker_2d.restore_to_gpu()
+            except Exception as e:
+                logging.warning(f"恢复 Cutie 至 GPU 失败：{e}")
 
         try:
             bbox_2d = self._pool.tracker_2d.initialize(
@@ -3599,6 +3696,7 @@ class OnlinePoseBackend:
                         if i < len(self._onboarding_masks):
                             self._onboarding_masks[i] = mask_01 * 255
                         break
+            self._frame_cond.notify_all()
             emit_now = self._aux_mode == self.AUX_MODE_CUTIE
             aux_gen_commit = self._aux_mode_gen
 
@@ -4845,7 +4943,15 @@ class OnlinePoseBackend:
                 self._live_cutie_gen += 1
 
             t0 = time.perf_counter()
-            recon = recon_fn(rgbs, depths, masks_255, K, **recon_kwargs)
+            try:
+                recon = recon_fn(rgbs, depths, masks_255, K, **recon_kwargs)
+            finally:
+                if not self._stop_evt.is_set() and self._state != OnlineState.STOPPED:
+                    restore_components_after_reconstruction(
+                        model_pool=self._pool,
+                        cnos_service=self._cnos,
+                        sam2_segmentor=self._sam2_segmentor,
+                    )
             recon_ms = (time.perf_counter() - t0) * 1000.0
             if self._recon_cancel_evt.is_set():
                 raise cancel_cls("用户取消了 3D 重建。")
@@ -5618,6 +5724,8 @@ class OnlinePoseBackend:
                 m_u8 = cap_masks.get(name)
                 if tr is None or m_u8 is None or not np.any(m_u8 > 0):
                     fails_map[name] = 3
+                    if tr is not None:
+                        tr.fail_count = max(int(getattr(tr, "fail_count", 0)), 3)
                     continue
                 if hasattr(tr, "kf"):
                     tr.kf.measurement_noise_scale = float(cfg.kf_scale)
@@ -5637,6 +5745,7 @@ class OnlinePoseBackend:
                 except Exception as exc_obj:
                     logging.warning(f"多物体注册 {name} 失败，将交由 Tier-3 自动重检：{exc_obj}")
                     fails_map[name] = 3
+                    tr.fail_count = max(int(getattr(tr, "fail_count", 0)), 3)
 
             if not reg_ok_names:
                 raise RuntimeError("所有目标首帧位姿注册均失败，请调整目标位置与深度后重试。")
@@ -5796,7 +5905,13 @@ class OnlinePoseBackend:
                     reg_bboxes.append(bb_i)
                     reg_masks.append(m_i)
                 else:
-                    fails_map[name] = int(getattr(tr, "fail_count", 3)) + 1
+                    prev_fc = max(
+                        int(getattr(tr, "fail_count", 0)),
+                        int(self._last_fail_counts.get(name, 0)),
+                    )
+                    new_fc = prev_fc + 1
+                    tr.fail_count = new_fc
+                    fails_map[name] = new_fc
 
             if reg_tracks:
                 batch_poses = track_objects_batch(

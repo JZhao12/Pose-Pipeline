@@ -11,9 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEFAULT_CONDA_PY="${CONDA_PREFIX:+${CONDA_PREFIX}/bin/python}"
-DEFAULT_CONDA_PIP="${CONDA_PREFIX:+${CONDA_PREFIX}/bin/pip}"
 PIPELINE_PY="${PIPELINE_PY:-${DEFAULT_CONDA_PY:-$(command -v python3 || command -v python)}}"
-PIPELINE_PIP="${PIPELINE_PIP:-${DEFAULT_CONDA_PIP:-$(command -v pip3 || command -v pip)}}"
 CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-12.8}"
 TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-8.6}"
 
@@ -25,6 +23,7 @@ fi
 echo "=== [1/4] Verifying pinned core packages in pipeline env ==="
 "${PIPELINE_PY}" - <<'PY'
 import importlib
+import importlib.metadata
 import sys
 
 expected_prefixes = {
@@ -37,12 +36,20 @@ expected_prefixes = {
     "trimesh": "4.2.2",
     "kornia": "0.7.2",
 }
+dist_aliases = {
+    "hydra": "hydra-core",
+}
 required_modules = ["sam2", "cutie", "xatlas", "scipy", "skimage"]
 
 for pkg, prefix in expected_prefixes.items():
     mod = importlib.import_module(pkg)
-    ver = getattr(mod, "__version__", "unknown")
-    if ver != "unknown" and not str(ver).startswith(prefix):
+    ver = getattr(mod, "__version__", None)
+    if not ver or ver == "unknown":
+        try:
+            ver = importlib.metadata.version(dist_aliases.get(pkg, pkg))
+        except importlib.metadata.PackageNotFoundError:
+            ver = "unknown"
+    if ver == "unknown" or not str(ver).startswith(prefix):
         raise RuntimeError(f"Pinned package mismatch for {pkg}: got {ver}, expected {prefix}*")
     print(f"  OK: {pkg} == {ver}")
 
@@ -53,9 +60,10 @@ PY
 
 echo "=== [2/4] Checking / installing gsplat==1.5.3 (without touching core pins) ==="
 if ! "${PIPELINE_PY}" -c "import gsplat; assert getattr(gsplat, '__version__', '').startswith('1.5.')" 2>/dev/null; then
-  echo "Installing gsplat==1.5.3 with --no-build-isolation ..."
+  echo "Installing gsplat==1.5.3 with --no-build-isolation --no-deps ..."
   CUDA_HOME="${CUDA_HOME}" TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST}" \
-    "${PIPELINE_PIP}" install --no-build-isolation "gsplat==1.5.3"
+    "${PIPELINE_PY}" -m pip install --no-build-isolation --no-deps "gsplat==1.5.3"
+  "${PIPELINE_PY}" -c "import numpy as np; major=int(np.__version__.split('.')[0]); assert major < 2, f'numpy bumped to {np.__version__}'"
 else
   echo "  OK: gsplat already installed ($("${PIPELINE_PY}" -c 'import gsplat; print(gsplat.__version__)'))"
 fi

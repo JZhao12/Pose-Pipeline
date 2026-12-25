@@ -96,8 +96,8 @@ def test_p3_fast_interior_shell_removal_and_predecimation():
 def test_p3_multiview_geometry_refinement_gpu():
     import torch
 
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
+    if os.environ.get("PP_GPU_TESTS") != "1" or not torch.cuda.is_available():
+        pytest.skip("GPU test requires PP_GPU_TESTS=1 and CUDA")
 
     import nvdiffrast.torch as dr
     from FoundationPose.Utils import make_mesh_tensors, nvdiffrast_render
@@ -191,8 +191,8 @@ def test_p3_valid_prompt_mask_pruning():
 def test_p3_gpu_nvdiffrast_template_renderer():
     import torch
 
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
+    if os.environ.get("PP_GPU_TESTS") != "1" or not torch.cuda.is_available():
+        pytest.skip("GPU test requires PP_GPU_TESTS=1 and CUDA")
 
     from src.online.cnos_service import _render_templates_nvdiffrast
 
@@ -218,8 +218,8 @@ def test_p3_gpu_nvdiffrast_template_renderer():
 def test_p3_3d_to_2d_cutie_anti_bleed_guard():
     import torch
 
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
+    if os.environ.get("PP_GPU_TESTS") != "1" or not torch.cuda.is_available():
+        pytest.skip("GPU test requires PP_GPU_TESTS=1 and CUDA")
 
     import nvdiffrast.torch as dr
     from FoundationPose.Utils import make_mesh_tensors
@@ -303,8 +303,8 @@ def test_p3_occlusion_aware_depth_masking():
 def test_p3_first_frame_pseudo_sym_flip_early_check():
     import torch
 
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
+    if os.environ.get("PP_GPU_TESTS") != "1" or not torch.cuda.is_available():
+        pytest.skip("GPU test requires PP_GPU_TESTS=1 and CUDA")
 
     from src.multi_tracker import ObjectTrack
 

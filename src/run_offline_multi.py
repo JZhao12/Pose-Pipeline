@@ -55,9 +55,11 @@ from utils.pose_utils import (
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr
 from config import (
     DEFAULT_EST_REFINE_ITER,
+    DEFAULT_KF_SCALE,
     DEFAULT_MF_MAX_ONBOARDING_FRAMES,
     DEFAULT_MF_MESH_RESOLUTION,
     DEFAULT_MF_NOM_STEPS,
+    DEFAULT_MF_NUM_KEYFRAMES,
     DEFAULT_TRACK_REFINE_ITER,
 )
 from multi_tracker import OBJECT_COLORS, ObjectTrack, track_objects_batch
@@ -170,13 +172,13 @@ def pose_track(
         prompt_bboxes: str | list[Any | None] | None = None,
         prompt_points_list: str | list[str | None] | None = None,
         mask_paths: str | list[str | None] | None = None,
-        onboarding_frames: int = 60,
-        nom_steps: int = 500,
-        mesh_resolution: float = 0.005,
+        onboarding_frames: int = DEFAULT_MF_MAX_ONBOARDING_FRAMES,
+        nom_steps: int = DEFAULT_MF_NOM_STEPS,
+        mesh_resolution: float = DEFAULT_MF_MESH_RESOLUTION,
         save_reconstructed_mesh: bool = True,
         recon_method: str = "auto",
         pose_method: str = "auto",
-        onboarding_keyframes: int = 36,
+        onboarding_keyframes: int = DEFAULT_MF_NUM_KEYFRAMES,
         allow_single_view: bool = False,
 ):
     if mode not in ("model-based", "model-free"):
@@ -189,10 +191,10 @@ def pose_track(
     min_req_frames = 2
     if mode == "model-free":
         if not isinstance(recon_method, str) or recon_method not in (
-            "auto", "2dgs", "tsdf_nvdiffrast", "sam3d", "bundlesdf"
+            "auto", "2dgs", "tsdf_nvdiffrast", "sam3d", "sam3d_hybrid", "bundlesdf"
         ):
             raise ValueError(
-                f"recon_method 必须为 'auto'/'2dgs'/'tsdf_nvdiffrast'/'sam3d'/'bundlesdf'，收到 {recon_method!r}"
+                f"recon_method 必须为 'auto'/'2dgs'/'tsdf_nvdiffrast'/'sam3d'/'sam3d_hybrid'/'bundlesdf'，收到 {recon_method!r}"
             )
         if not isinstance(pose_method, str) or pose_method not in (
             "auto", "vggt", "loftr_icp", "icp_sift"
@@ -209,7 +211,7 @@ def pose_track(
         ):
             raise ValueError(f"onboarding_keyframes 必须为 >= 2 的整数，收到 {onboarding_keyframes!r}")
 
-        single_view_allowed = (recon_method == "sam3d") or bool(allow_single_view)
+        single_view_allowed = (recon_method in ("sam3d", "sam3d_hybrid")) or bool(allow_single_view)
         min_req_frames = 1 if single_view_allowed else 2
 
         if (
@@ -462,6 +464,16 @@ def pose_track(
                 )
             except (TypeError, ValueError):
                 pass
+
+            # 多物体 3D 重建前统一卸载共享 SAM 2.1 与 LoFTR 缓存，避免 24 GB 显卡 OOM
+            try:
+                try:
+                    from src.vram_manager import offload_components_for_reconstruction
+                except ImportError:
+                    from vram_manager import offload_components_for_reconstruction
+                offload_components_for_reconstruction()
+            except Exception as _vram_exc:
+                logging.debug(f"离线多物体 model-free 重建前 VRAM 卸载跳过：{_vram_exc}")
 
             for idx, tc in enumerate(testcases):
                 onb_masks_i = onb_masks_per_obj[idx]
@@ -777,7 +789,7 @@ if __name__ == "__main__":
     parser.add_argument("--testcases", type=str, required=True, help="comma separated testcase names")
     parser.add_argument("--est_refine_iter", type=int, default=DEFAULT_EST_REFINE_ITER)
     parser.add_argument("--track_refine_iter", type=int, default=DEFAULT_TRACK_REFINE_ITER)
-    parser.add_argument("--kf_scale", type=float, default=0.05)
+    parser.add_argument("--kf_scale", type=float, default=DEFAULT_KF_SCALE)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="random seed for deterministic registration and tracking")
     parser.add_argument(
@@ -832,7 +844,7 @@ if __name__ == "__main__":
         "--mesh_resolution", "--mesh-resolution",
         dest="mesh_resolution",
         type=float,
-        default=0.005,
+        default=DEFAULT_MF_MESH_RESOLUTION,
         help="marching cubes voxel resolution in meters for model-free mesh extraction",
     )
     parser.add_argument(
@@ -862,7 +874,7 @@ if __name__ == "__main__":
         "--onboarding_keyframes", "--onboarding-keyframes",
         dest="onboarding_keyframes",
         type=int,
-        default=36,
+        default=DEFAULT_MF_NUM_KEYFRAMES,
         help="maximum number of keyframes selected for model-free reconstruction",
     )
     parser.add_argument(

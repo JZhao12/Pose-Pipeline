@@ -391,9 +391,12 @@ def _run_headless(
     if args.mode == "model-free" and prompt_spec is None:
         logging.error("无头 model-free 模式必须提供 --prompt-bbox 或 --prompt-points")
         return 1
-    if args.mode != "model-free" and not (getattr(args, "object", "") or "").strip():
-        logging.error("无头 model-based 模式必须提供 --object")
-        return 1
+    if args.mode != "model-free":
+        has_single = bool((getattr(args, "object", "") or "").strip())
+        has_multi = bool((getattr(args, "objects", "") or "").strip())
+        if not has_single and not has_multi:
+            logging.error("无头 model-based 模式必须提供 --object 或 --objects")
+            return 1
 
     errors = []
     orig_err = backend._on_error
@@ -727,10 +730,25 @@ def main(argv=None) -> int:
     if args.no_gui:
         return _run_headless(backend, args, prompt_spec)
 
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
     try:
+        import numpy as _np  # noqa: F401
+        import cv2 as _cv2  # noqa: F401
+    except Exception:
+        pass
+
+    try:
+        import PySide6
         from PySide6.QtWidgets import QApplication
     except ImportError as e:
-        raise SystemExit("缺少 PySide6：pip install PySide6") from e
+        raise SystemExit("缺少 PySide6：pip install PySide6==6.11.3") from e
+
+    if str(getattr(PySide6, "__version__", "")).startswith("6.12.") and sys.version_info < (3, 12):
+        logging.warning(
+            "检测到 PySide6 %s 在 Python <3.12 下存在已知 Qt Py_None 引用计数与原生 Signal 退化"
+            "（已启用运行时防护），建议生产环境锁定 PySide6==6.11.3。",
+            PySide6.__version__,
+        )
 
     from online.gui import OnlineMainWindow
 

@@ -6,7 +6,7 @@
 
 ## 1. Environment & Hardware Boundaries
 
-- **Primary Conda Env (`pipeline`)**: Python `3.10.22`, PyTorch `2.8.0+cu128`, torchvision `0.23.0`, Triton `3.4.0`, CUDA `12.8`, `pytorch3d==0.7.9`, `nvdiffrast==0.4.0`, `kaolin==0.18.0`, `gsplat==1.5.3`, `open3d==0.18.0`, `trimesh==4.2.2`, `kornia==0.7.2`, `hydra==1.3.8`, `numpy==1.26.4`, `PySide6`, `pyzmq`, `pyrealsense2==2.53.1.4623`.
+- **Primary Conda Env (`pipeline`)**: Python `3.10.22`, PyTorch `2.8.0+cu128`, torchvision `0.23.0`, Triton `3.4.0`, CUDA `12.8`, `pytorch3d==0.7.9`, `nvdiffrast==0.4.0`, `kaolin==0.18.0`, `gsplat==1.5.3`, `open3d==0.18.0`, `trimesh==4.2.2`, `kornia==0.7.2`, `hydra==1.3.8`, `numpy==1.26.4`, `PySide6==6.11.3` (runtime guard active if `6.12.x`), `pyzmq`, `pyrealsense2==2.53.1.4623`.
   - **INVARIANT**: Never mutate pinned core packages in `pipeline`. Use `scripts/setup_recon_deps.sh` only for idempotent `gsplat` / `LoFTR` checks.
 - **Isolated SAM 3D Env (`sam3d`)**: Separate Python `3.11.0` conda env + unmodified upstream repo `third_party/sam-3d-objects` (commit `f91db411c50efee93d8db7aeb323885650f6f722`, gitignored).
   - **INVARIANT**: Never install `sam-3d-objects` into `pipeline`; always communicate via the persistent subprocess daemon in `src/model_free/sam3d_reconstructor.py`.
@@ -46,7 +46,7 @@
 - **Narrow-Arc vs 360° Multi-View Geometry Refinement (`hybrid_reconstructor.py`)**: Unconstrained 3-axis scale on narrow-arc YCB-V views (`<145°`) distorted unseen backs (`obj_000004` CD-L1 regressed `2.73 → 6.26 mm`). Gating on `max_view_angle_deg >= 145.0` + `0.5 mm` depth commit guard + `<= 2%` face-normal flip ratio brought `obj_000004` to `2.42 mm` and RealSense extent error from `8.4% → 5.7%`.
 - **SAM 3D Postprocess 462 s Tail (`ball_D435`)**: Dense raw SAM 3D meshes (`>150k` faces) choked `xatlas` / mesh cleanup. Pre-decimation (keeping largest component + hole fill) + conservative interior-shell removal cut `ball_D435` from `473.7 s → 82.6 s` (**5.73× faster**).
 - **Online `symmetry.json` & Camera Undistortion**: Fixed `load_offline_symmetry(..., symmetry_file=sym_path)` (was wrong kwarg `explicit_path=`), and fixed `camera.py` undistortion to use `INTER_LINEAR` for RGB and `INTER_NEAREST` for BOTH `depth_m` and `depth_raw`.
-- **360° Coverage Pole Singularity (`backend.py`)**: Added equatorial radius gate (`>= 0.35 * norm`) in `_compute_azimuth_coverage` so `±5 mm` front-facing jitter cannot falsely report `100%` coverage.
+- **360° Coverage Pole Singularity (`backend.py`)**: Uses strict equatorial band (`>= 0.70 * norm`) across XZ / YZ / XY / SVD principal great-circle planes plus narrow-cone span capping in `_compute_azimuth_coverage`, preventing `22°` front-facing cones from falsely reporting `100%` while accurately scoring full vertical YZ 360° flips.
 - **Cutie In-Place Sanitization (`VOT.py`)**: Never `obj_v.pop(k)` during `_sanitize_obj_v` (crashes Cutie next frame); sanitize tensors in-place.
 - **Mock Compatibility Guardrails**: When adding optional kwargs to `ObjectTrack._render_consistency`, `CNOSService.segment`, `reconstruct_mesh_2dgs`, or `ObjectTrack.draw`, keep positional args / inspect-guarded kwargs so existing unit/E2E mocks never break.
 
@@ -69,15 +69,17 @@
 ## 5. Standard Verification Commands
 
 ```bash
-# 1. Core CPU suite (420 passed, 74 skipped)
+# 1. Core CPU suite (strictly non-overlapping: 415 passed, 71 GPU-gated skipped; 0 failed under CUDA_VISIBLE_DEVICES="")
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
-    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client tests/
+    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client \
+    --ignore=tests/test_determinism.py --ignore=tests/test_phase2_improvements.py \
+    --ignore=tests/test_phase3_improvements.py tests/
 
-# 2. Online E2E suite (94 passed)
+# 2. Online E2E suite (93 passed, 1 RealSense HW skipped when disconnected)
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client/
 
-# 3. GPU + Determinism + RealSense D435 HW + Phase 2/3 suite (45 passed)
+# 3. GPU + Determinism + RealSense D435 HW + Phase 2/3 + mycuda GPU suite (44 passed, 2 HW skipped)
 PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
     tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py

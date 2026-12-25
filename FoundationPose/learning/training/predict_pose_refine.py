@@ -237,21 +237,64 @@ class PoseRefinePredictor:
     self._compile_attempted = False
     self._graph_pool = None
 
+  @staticmethod
+  def _model_storage_fingerprint(model) -> tuple:
+    first_ptr = 0
+    last_ptr = 0
+    try:
+      for p in model.parameters():
+        ptr = int(p.data_ptr())
+        if first_ptr == 0:
+          first_ptr = ptr
+        last_ptr = ptr
+      if first_ptr == 0:
+        for b in model.buffers():
+          ptr = int(b.data_ptr())
+          if first_ptr == 0:
+            first_ptr = ptr
+          last_ptr = ptr
+    except Exception:
+      pass
+    return (first_ptr, last_ptr)
+
+  @staticmethod
+  def _apply_occ_roi(depth_in, xyz_in, occ_roi, device):
+    """将遮挡 ROI 掩码安全应用于 depth 与 xyz_map（兼容 NumPy/Tensor 输入与任意非 bool 掩码类型）。"""
+    if occ_roi is None:
+      return depth_in, xyz_in, None
+    y0, y1, x0, x1, occ_raw = occ_roi
+    if torch.is_tensor(depth_in):
+      d_t = depth_in.to(device=device, dtype=torch.float32).clone()
+    else:
+      d_t = torch.from_numpy(np.ascontiguousarray(depth_in)).to(device=device, dtype=torch.float32).clone()
+    if torch.is_tensor(xyz_in):
+      xyz_t = xyz_in.to(device=device, dtype=torch.float32).clone()
+    else:
+      xyz_t = torch.from_numpy(np.ascontiguousarray(xyz_in)).to(device=device, dtype=torch.float32).clone()
+    occ_t = torch.as_tensor(occ_raw, device=device) > 0
+    occ_t = occ_t.to(dtype=torch.bool)
+    d_t[y0:y1, x0:x1][occ_t] = 0.0
+    xyz_t[y0:y1, x0:x1][occ_t] = 0.0
+    return d_t, xyz_t, occ_t
+
   def _forward_model(self, A: torch.Tensor, B: torch.Tensor):
     '''Run RefineNet forward, replaying a captured CUDA Graph for fixed small batch sizes (1..16) to eliminate Python launch overhead.'''
+    det_flag = bool(torch.are_deterministic_algorithms_enabled()) if hasattr(torch, 'are_deterministic_algorithms_enabled') else False
     if (
       1 <= A.shape[0] <= 16
       and A.is_cuda
+      and not det_flag
       and not torch.cuda.is_current_stream_capturing()
     ):
-      det_flag = bool(torch.are_deterministic_algorithms_enabled()) if hasattr(torch, 'are_deterministic_algorithms_enabled') else False
       cudnn_det = bool(torch.backends.cudnn.deterministic)
       cudnn_bench = bool(torch.backends.cudnn.benchmark)
       cudnn_tf32 = bool(getattr(torch.backends.cudnn, 'allow_tf32', False))
       matmul_tf32 = bool(getattr(getattr(torch.backends.cuda, 'matmul', None), 'allow_tf32', False))
       model_training = bool(getattr(self.model, 'training', False))
+      storage_fp = self._model_storage_fingerprint(self.model)
       key = (
         id(self.model),
+        storage_fp,
         model_training,
         tuple(A.shape),
         tuple(B.shape),
@@ -307,7 +350,20 @@ class PoseRefinePredictor:
             entry = [graph, static_A, static_B, static_out, None, replay_event]
             cache[key] = entry
           except torch.cuda.OutOfMemoryError as exc_oom:
-            logging.warning(f"RefineNet CUDA Graph 捕获 OOM，本次降级普通前向（不永久拉黑）：{exc_oom}")
+            logging.warning(f"RefineNet CUDA Graph 捕获 OOM，清空图缓存并降级普通前向（不永久拉黑）：{exc_oom}")
+            for ent in cache.values():
+              if isinstance(ent, list) and len(ent) >= 6 and ent[5] is not None:
+                try:
+                  ent[5].synchronize()
+                except Exception:
+                  pass
+            cache.clear()
+            self._graph_pool = None
+            try:
+              torch.cuda.synchronize()
+            except Exception:
+              pass
+            torch.cuda.empty_cache()
             entry = False
           except Exception as exc_g:
             logging.warning(f"RefineNet CUDA Graph 捕获失败，该形状降级普通前向：{exc_g}")
@@ -347,12 +403,9 @@ class PoseRefinePredictor:
       d_single = depth
       xyz_single = xyz_map
       occ_roi = it.get("occ_roi")
-      if occ_roi is not None and torch.is_tensor(depth) and torch.is_tensor(xyz_map):
-        y0, y1, x0, x1, occ_t = occ_roi
-        d_single = depth.clone()
-        d_single[y0:y1, x0:x1][occ_t] = 0.0
-        xyz_single = xyz_map.clone()
-        xyz_single[y0:y1, x0:x1][occ_t] = 0.0
+      if occ_roi is not None:
+        device = self._model_device()
+        d_single, xyz_single, _ = self._apply_occ_roi(depth, xyz_map, occ_roi, device)
       pose_out, _ = self.predict(
         rgb=rgb, depth=d_single, K=K, ob_in_cams=it["ob_in_cam"], xyz_map=xyz_single,
         normal_map=None, get_vis=False, mesh=it["mesh"], mesh_tensors=it["mesh_tensors"],
@@ -377,7 +430,11 @@ class PoseRefinePredictor:
     rgb_chw = rgb_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     xyz_chw = xyz_map_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     K_t = K if (torch.is_tensor(K) and K.device == device and K.dtype == torch.float32) else torch.as_tensor(K, device=device, dtype=torch.float32)
-    trans_normalizer = self._trans_normalizer
+    trans_normalizer = (
+      self._trans_normalizer.to(device=device)
+      if torch.is_tensor(self._trans_normalizer) and self._trans_normalizer.device != device
+      else self._trans_normalizer
+    )
 
     cur_poses = [
       (
@@ -396,13 +453,8 @@ class PoseRefinePredictor:
     for it in items:
       occ_roi = it.get("occ_roi")
       if occ_roi is not None:
-        y0, y1, x0, x1, occ_t = occ_roi
-        if not torch.is_tensor(occ_t) or occ_t.device != device:
-          occ_t = torch.as_tensor(occ_t, dtype=torch.bool, device=device)
-        d_i = depth_tensor.clone()
-        d_i[y0:y1, x0:x1][occ_t] = 0.0
-        xyz_i = xyz_map_tensor.clone()
-        xyz_i[y0:y1, x0:x1][occ_t] = 0.0
+        y0, y1, x0, x1, _ = occ_roi
+        d_i, xyz_i, occ_t = self._apply_occ_roi(depth_tensor, xyz_map_tensor, occ_roi, device)
         xyz_chw_i = xyz_chw.clone()
         xyz_chw_i[0, :, y0:y1, x0:x1][:, occ_t] = 0.0
         item_depth_views.append((d_i, xyz_i, xyz_chw_i))
@@ -493,7 +545,7 @@ class PoseRefinePredictor:
       return torch.zeros((0, 4, 4), dtype=torch.float32, device=device), None
 
     if mesh_tensors is None:
-      mesh_tensors = make_mesh_tensors(mesh_centered)
+      mesh_tensors = make_mesh_tensors(mesh_centered, device=device)
 
     if torch.is_tensor(rgb):
       rgb_tensor = rgb.to(device=device, dtype=torch.float32)
@@ -510,7 +562,11 @@ class PoseRefinePredictor:
     rgb_chw = rgb_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     xyz_chw = xyz_map_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     K_t = K if (torch.is_tensor(K) and K.device == device and K.dtype == torch.float32) else torch.as_tensor(K, device=device, dtype=torch.float32)
-    trans_normalizer = self._trans_normalizer
+    trans_normalizer = (
+      self._trans_normalizer.to(device=device)
+      if torch.is_tensor(self._trans_normalizer) and self._trans_normalizer.device != device
+      else self._trans_normalizer
+    )
 
     trans_delta = None
     rot_mat_delta = None

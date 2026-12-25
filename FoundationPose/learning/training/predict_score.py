@@ -232,15 +232,36 @@ class ScorePredictor:
     self._compile_attempted = False
     self._graph_pool = None
 
+  @staticmethod
+  def _model_storage_fingerprint(model) -> tuple:
+    first_ptr = 0
+    last_ptr = 0
+    try:
+      for p in model.parameters():
+        ptr = int(p.data_ptr())
+        if first_ptr == 0:
+          first_ptr = ptr
+        last_ptr = ptr
+      if first_ptr == 0:
+        for b in model.buffers():
+          ptr = int(b.data_ptr())
+          if first_ptr == 0:
+            first_ptr = ptr
+          last_ptr = ptr
+    except Exception:
+      pass
+    return (first_ptr, last_ptr)
+
   def _forward_score(self, A: torch.Tensor, B: torch.Tensor):
     '''ScoreNet forward with CUDA Graph replay for fixed small batches (2..16: Flip Watchdog / Tier-1 / Gate) and torch.compile for large batches.'''
     L = int(A.shape[0])
-    if 2 <= L <= 16 and A.is_cuda and not torch.cuda.is_current_stream_capturing():
-      det_flag = bool(torch.are_deterministic_algorithms_enabled()) if hasattr(torch, 'are_deterministic_algorithms_enabled') else False
+    det_flag = bool(torch.are_deterministic_algorithms_enabled()) if hasattr(torch, 'are_deterministic_algorithms_enabled') else False
+    if 2 <= L <= 16 and A.is_cuda and not det_flag and not torch.cuda.is_current_stream_capturing():
       cudnn_tf32 = bool(getattr(torch.backends.cudnn, 'allow_tf32', False))
       matmul_tf32 = bool(getattr(getattr(torch.backends.cuda, 'matmul', None), 'allow_tf32', False))
+      storage_fp = self._model_storage_fingerprint(self.model)
       key = (
-        id(self.model), bool(getattr(self.model, 'training', False)),
+        id(self.model), storage_fp, bool(getattr(self.model, 'training', False)),
         tuple(A.shape), tuple(B.shape), A.dtype, B.dtype, A.device, B.device, bool(self.amp), det_flag,
         bool(torch.backends.cudnn.deterministic), bool(torch.backends.cudnn.benchmark),
         cudnn_tf32, matmul_tf32,
@@ -278,7 +299,20 @@ class ScorePredictor:
             entry = [g, sA, sB, s_out, None, ev]
             self._score_graph_cache[key] = entry
           except torch.cuda.OutOfMemoryError as exc_oom:
-            logging.warning(f"ScoreNet CUDA Graph 捕获 OOM，本次降级普通前向（不永久拉黑）：{exc_oom}")
+            logging.warning(f"ScoreNet CUDA Graph 捕获 OOM，清空图缓存并降级普通前向（不永久拉黑）：{exc_oom}")
+            for ent in self._score_graph_cache.values():
+              if isinstance(ent, list) and len(ent) >= 6 and ent[5] is not None:
+                try:
+                  ent[5].synchronize()
+                except Exception:
+                  pass
+            self._score_graph_cache.clear()
+            self._graph_pool = None
+            try:
+              torch.cuda.synchronize()
+            except Exception:
+              pass
+            torch.cuda.empty_cache()
             entry = False
           except Exception as exc_g:
             logging.warning(f"ScoreNet CUDA Graph 捕获失败，该形状降级普通前向：{exc_g}")
@@ -300,6 +334,25 @@ class ScorePredictor:
     with torch.amp.autocast('cuda', enabled=self.amp):
       return model_fn(A, B, L=L)
 
+  @staticmethod
+  def _balanced_chunk_slices(total_n: int, max_bs: int = 256):
+    """生成分块区间，当 total_n > max_bs 且 total_n % max_bs == 1 时均衡最后两块以避免退化 L=1 尾块。"""
+    if total_n <= max_bs:
+      return [(0, total_n)]
+    slices = []
+    pos = 0
+    while pos < total_n:
+      rem = total_n - pos
+      if rem > max_bs and (rem % max_bs) == 1 and rem <= (max_bs + 1):
+        first_len = (rem + 1) // 2
+        slices.append((pos, pos + first_len))
+        slices.append((pos + first_len, total_n))
+        break
+      end = min(pos + max_bs, total_n)
+      slices.append((pos, end))
+      pos = end
+    return slices
+
   @torch.inference_mode()
   def predict(self, rgb, depth, K, ob_in_cams, normal_map=None, get_vis=False, mesh=None, mesh_tensors=None, glctx=None, mesh_diameter=None, xyz_map=None):
     '''
@@ -314,7 +367,7 @@ class ScorePredictor:
       normal_map = None
 
     if mesh_tensors is None:
-      mesh_tensors = make_mesh_tensors(mesh)
+      mesh_tensors = make_mesh_tensors(mesh, device=device)
 
     rgb_t = rgb.to(device=device, dtype=torch.float32) if torch.is_tensor(rgb) else torch.from_numpy(np.ascontiguousarray(rgb)).to(device=device, non_blocking=True).float()
     depth_t = depth.to(device=device, dtype=torch.float32) if torch.is_tensor(depth) else torch.from_numpy(np.ascontiguousarray(depth)).to(device=device, non_blocking=True).float()
@@ -324,15 +377,16 @@ class ScorePredictor:
     def find_best_among_pairs(pose_data:BatchPoseData):
       ids = []
       scores = []
-      bs = min(pose_data.rgbAs.shape[0], 256)
-      for b in range(0, pose_data.rgbAs.shape[0], bs):
-        A = torch.cat([pose_data.rgbAs[b:b+bs], pose_data.xyz_mapAs[b:b+bs]], dim=1)
-        B = torch.cat([pose_data.rgbBs[b:b+bs], pose_data.xyz_mapBs[b:b+bs]], dim=1)
+      total_n = int(pose_data.rgbAs.shape[0])
+      for b, b_end in self._balanced_chunk_slices(total_n, 256):
+        A = torch.cat([pose_data.rgbAs[b:b_end], pose_data.xyz_mapAs[b:b_end]], dim=1)
+        B = torch.cat([pose_data.rgbBs[b:b_end], pose_data.xyz_mapBs[b:b_end]], dim=1)
         if pose_data.normalAs is not None:
-          A = torch.cat([A, pose_data.normalAs[b:b+bs].float()], dim=1)
-          B = torch.cat([B, pose_data.normalBs[b:b+bs].float()], dim=1)
+          A = torch.cat([A, pose_data.normalAs[b:b_end].float()], dim=1)
+          B = torch.cat([B, pose_data.normalBs[b:b_end].float()], dim=1)
         output = self._forward_score(A, B)
         scores_cur = output["score_logit"].float().reshape(-1)
+        scores_cur = torch.nan_to_num(scores_cur, nan=-1e9, posinf=-1e9, neginf=-1e9)
         ids.append(scores_cur.argmax()+b)
         scores.append(scores_cur)
       ids = torch.stack(ids, dim=0).reshape(-1)
@@ -352,7 +406,8 @@ class ScorePredictor:
         # 保证晋级轮次分数严格高于此前全集最大值，彻底杜绝负 logit<-100 反转排序与 C2F Top-K 全零截断
         finite_prev = scores_global[torch.isfinite(scores_global)]
         prev_max = float(finite_prev.max().item()) if finite_prev.numel() > 0 else 0.0
-        cur_min = float(scores.min().item()) if scores.numel() > 0 else 0.0
+        finite_cur = scores[torch.isfinite(scores)]
+        cur_min = float(finite_cur.min().item()) if finite_cur.numel() > 0 else 0.0
         offset = max(100.0, (prev_max - cur_min) + 10.0)
         scores_global[global_ids] = scores + offset
       if len(ids)==1:

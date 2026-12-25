@@ -413,7 +413,7 @@ def decode_binary_mask_rle(data: Dict[str, Any]) -> np.ndarray:
 
     starts = np.asarray(data["rle"][0:][::2]) - 1
     ends = starts + np.asarray(data["rle"][1:][::2])
-    mask = np.zeros(data["height"] * data["width"], dtype=np.bool)
+    mask = np.zeros(data["height"] * data["width"], dtype=bool)
     for lo, hi in zip(starts, ends):
         mask[lo:hi] = True
 

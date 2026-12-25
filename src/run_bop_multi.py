@@ -52,7 +52,11 @@ from utils.bop_utils import (
     sample_model_points, write_bop_csv,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr   # noqa: E402
-from config import DEFAULT_EST_REFINE_ITER, DEFAULT_TRACK_REFINE_ITER             # noqa: E402
+from config import (                                                           # noqa: E402
+    DEFAULT_EST_REFINE_ITER,
+    DEFAULT_KF_SCALE,
+    DEFAULT_TRACK_REFINE_ITER,
+)
 from multi_tracker import ObjectTrack, OBJECT_COLORS, track_objects_batch         # noqa: E402
 
 
@@ -157,9 +161,9 @@ def pose_track(
         obj_ids=None,
         max_frames: int = 0,
         mask_source: str = "cutie",
-        est_refine_iter: int = 10,
-        track_refine_iter: int = 3,
-        kf_scale: float = 0.05,
+        est_refine_iter: int = DEFAULT_EST_REFINE_ITER,
+        track_refine_iter: int = DEFAULT_TRACK_REFINE_ITER,
+        kf_scale: float = DEFAULT_KF_SCALE,
         show_vis: bool = True,
         split: str = "test",
         seed: int = 0,
@@ -399,6 +403,8 @@ def pose_track(
                         try:
                             poses_frame[k] = tr.register(color, depth, K, obj_mask, est_refine_iter)
                             registered[k] = True
+                        except torch.cuda.OutOfMemoryError:
+                            raise
                         except RuntimeError as e:
                             logging.warning(f"frame {frame_str} {names[k]} register 失败，保持未注册：{e}")
                             poses_frame[k] = None
@@ -494,6 +500,8 @@ def pose_track(
                             try:
                                 pose_rec = tracks[k].register(color, depth, K, det_bin, est_refine_iter)
                                 registered[k] = True
+                            except torch.cuda.OutOfMemoryError:
+                                raise
                             except RuntimeError as e:
                                 logging.warning(f"frame {frame_str} {names[k]} 动态 register 失败：{e}")
                                 pose_rec = None
@@ -678,8 +686,20 @@ def pose_track(
     write_bop_csv(os.path.join(results_dir, "bop_results.csv"), bop_rows)
     with open(os.path.join(results_dir, "eval.json"), "w") as f:
         json.dump({
-            "dataset_root": dataset_root, "scene": scene_name, "mask_source": mask_source,
-            "frame_ids": [int(v) for v in frame_ids], "objects": objects_eval,
+            "dataset_root": dataset_root,
+            "scene": scene_name,
+            "mask_source": mask_source,
+            "est_refine_iter": int(est_refine_iter),
+            "track_refine_iter": int(track_refine_iter),
+            "kf_scale": float(kf_scale),
+            "seed": int(seed),
+            "deterministic": bool(
+                hasattr(torch, "are_deterministic_algorithms_enabled")
+                and torch.are_deterministic_algorithms_enabled()
+            ),
+            "obj_ids": [int(v) for v in obj_ids] if obj_ids is not None else None,
+            "frame_ids": [int(v) for v in frame_ids],
+            "objects": objects_eval,
         }, f, indent=2, ensure_ascii=False)
 
     torch.cuda.empty_cache()
@@ -699,7 +719,7 @@ if __name__ == "__main__":
                         help="2D mask 来源：cutie（首帧 GT 初始化后 Cutie 追踪），gt（逐帧真值），cnos（全序列零 GT，CNOS 首帧初始化与重检测）")
     parser.add_argument("--est_refine_iter", type=int, default=DEFAULT_EST_REFINE_ITER)
     parser.add_argument("--track_refine_iter", type=int, default=DEFAULT_TRACK_REFINE_ITER)
-    parser.add_argument("--kf_scale", type=float, default=0.05)
+    parser.add_argument("--kf_scale", type=float, default=DEFAULT_KF_SCALE)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="固定随机种子以保证首帧配准和跟踪可复现")
     args = parser.parse_args()

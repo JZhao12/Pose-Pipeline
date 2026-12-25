@@ -22,7 +22,7 @@ Pose-Pipeline 是一套面向 RGB-D 视频与 Intel RealSense 实时流的 **零
 
 | 模块 | 关键文件 | 核心算法与特性 |
 |---|---|---|
-| **Cutie 2D VOT** | `src/VOT.py`、`Cutie/` | 使用 `cutie-base-mega` 权重，默认开启 AMP 与 `torch.compile`，`max_internal_size=480`、`cutie_seg_threshold=0.10`、`max_mem_frames=5`。<br>- **多物体隔离重置**：单物体丢失恢复时调用 `Cutie.reinitialize_object(frame, obj_id, mask)` / `reinitialize_objects()`，只更新该物体记忆槽，绝不干扰同场其他已稳定追踪的物体。<br>- **3D→2D 抗漂移反哺**：`ObjectTrack.build_3d_corrected_mask()` 在 3D 深度高度吻合（`derr < 10 mm`）且 2D 掩码明显外溢（`sil_cov >= 0.80` 且 `sil_iou < 0.62`）时，用 3D 渲染网格扣除前景遮挡物后反哺刷新 Cutie，遏制掩码持续漂移。 |
+| **Cutie 2D VOT** | `src/VOT.py`、`Cutie/` | 使用 `cutie-base-mega` 权重，默认开启 AMP 与 `torch.compile`，`max_internal_size=480`、`cutie_seg_threshold=0.10`、`max_mem_frames=5`。<br>- **多物体隔离重置**：单物体丢失恢复时调用 `Cutie.reinitialize_object(frame, obj_id, mask)` / `reinitialize_objects()`，只更新该物体记忆槽，绝不干扰同场其他已稳定追踪的物体。<br>- **3D→2D 抗漂移反哺**：`ObjectTrack.build_3d_corrected_mask()` 在 3D 深度高度吻合（`derr < 10 mm`）且 2D 掩码覆盖 3D 主体（3D 轮廓召回率 `sil_recall >= 0.80`）同时明显外溢（`sil_iou < 0.62`）时，用 3D 渲染网格扣除前景遮挡物后反哺刷新 Cutie，遏制掩码持续漂移。 |
 
 ### 3. 6-DoF 位姿注册、逐帧追踪与容错门控
 
@@ -159,7 +159,7 @@ PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase my_obj \
 
 # 4. 离线单物体（Model-Free）
 PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase my_obj --mode model-free \
-    --prompt-bbox "x1,y1,x2,y2" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
+    --prompt-bbox "180,140,420,360" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
 
 # 5. 离线多物体（Model-Based 或 Model-Free）
 PYOPENGL_PLATFORM=egl python src/run_offline_multi.py --testcases "obj_a,obj_b" \
@@ -220,9 +220,9 @@ PYOPENGL_PLATFORM=egl python src/eval_model_free_recon.py \
 ## 四、详尽调试与排障手册
 
 ### 1. 优先用 `--replay` 脱机复现
-任何在线 GUI / 追踪 / 丢失恢复问题，先录制 10 秒序列到 `offline/<seq>/`，再用：
+任何在线 GUI / 追踪 / 丢失恢复问题，先录制 10 秒序列到 `offline/medbox_D435/`，再用：
 ```bash
-PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/<seq> --object <name> --start_paused
+PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/medbox_D435 --object medbox --start_paused
 ```
 配合 **`Step`** 逐帧步进与辅助视口切换（`CNOS Segmentation` → `Live Cutie 2D Mask` → `Depth Colormap (m)`），可立刻区分问题出在**深度传感器**、**2D 分割/Cutie 漂移**、还是 **FoundationPose 3D 精修**。
 
@@ -298,18 +298,20 @@ PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/<seq> --object <
 
 ---
 
-## 六、回归测试体系（559 项全绿）
+## 六、回归测试体系（626 项去重唯一用例，3 分区严格不重叠）
 
 ```bash
-# 1. 核心 CPU 单元测试与离线回归（420 passed, 74 GPU-gated skipped）
+# 1. 核心 CPU 单元测试、离线与加固回归（415 passed, 71 GPU-gated skipped；CUDA_VISIBLE_DEVICES="" 下全绿）
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
-    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client tests/
+    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client \
+    --ignore=tests/test_determinism.py --ignore=tests/test_phase2_improvements.py \
+    --ignore=tests/test_phase3_improvements.py tests/
 
-# 2. 在线客户端 E2E 套件 Tier 1–4（94/94 passed）
+# 2. 在线客户端 E2E 套件 Tier 1–4（93 passed, 1 物理 D435 未连跳过）
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client/
 
-# 3. GPU + 确定性 + RealSense D435 真机 + Phase 2/3 回归（45/45 passed）
+# 3. GPU + 确定性 + RealSense D435 真机 + Phase 2/3 + mycuda 回归（44 passed, 2 物理 D435 未连跳过）
 PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
     tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py

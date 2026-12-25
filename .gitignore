@@ -50,6 +50,8 @@ Thumbs.db
 # ---------- 本机工具配置（含个人权限设置，不入库） ----------
 /.claude/
 /CLAUDE.md
+/AGENTS.md
+/GEMINI.md
 
 # ---------- 本地参考笔记（与 README 重复，仅本地保留） ----------
 /Pose-Pipeline.md

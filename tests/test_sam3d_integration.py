@@ -32,18 +32,21 @@ def _make_two_tone_box_mesh(extents=(0.06, 0.14, 0.04)) -> trimesh.Trimesh:
     return mesh
 
 
-def test_sam3d_worker_env_isolation(monkeypatch):
+def test_sam3d_worker_env_isolation(monkeypatch, tmp_path):
     from src.model_free.sam3d_reconstructor import _build_sam3d_worker_env
 
+    fake_pipeline_prefix = str(tmp_path / "envs" / "pipeline")
+    fake_sam3d_prefix = str(tmp_path / "envs" / "sam3d")
+    fake_sam3d_py = str(tmp_path / "envs" / "sam3d" / "bin" / "python")
     monkeypatch.setenv("PYTHONPATH", "/some/leaked/pipeline/path")
-    monkeypatch.setenv("CONDA_PREFIX", "/home/work/miniforge3/envs/pipeline")
-    env = _build_sam3d_worker_env("/home/work/miniforge3/envs/sam3d/bin/python")
-    assert env["CONDA_PREFIX"] == "/home/work/miniforge3/envs/sam3d"
-    assert env["CUDA_HOME"] == "/home/work/miniforge3/envs/sam3d"
+    monkeypatch.setenv("CONDA_PREFIX", fake_pipeline_prefix)
+    env = _build_sam3d_worker_env(fake_sam3d_py)
+    assert env["CONDA_PREFIX"] == fake_sam3d_prefix
+    assert env["CUDA_HOME"] == fake_sam3d_prefix
     assert env["LIDRA_SKIP_INIT"] == "true"
     assert env["HF_HUB_OFFLINE"] == "1"
     assert "PYTHONPATH" not in env
-    assert env["PATH"].startswith("/home/work/miniforge3/envs/sam3d/bin:")
+    assert env["PATH"].startswith(f"{fake_sam3d_prefix}/bin:")
 
 
 def test_sam3d_pointmap_coordinate_conversion():

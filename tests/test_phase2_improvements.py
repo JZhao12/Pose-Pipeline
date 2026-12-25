@@ -437,8 +437,8 @@ def test_p2_gui_multi_object_and_sam3d_hybrid_widgets(tmp_path):
 def test_p2_hybrid_refine_y_orientation_and_convergence():
     """Verify refine_poses_against_mesh matches image y-down orientation and recovers perturbed poses."""
     import torch
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
+    if os.environ.get("PP_GPU_TESTS") != "1" or not torch.cuda.is_available():
+        pytest.skip("GPU test requires PP_GPU_TESTS=1 and CUDA")
     try:
         import nvdiffrast.torch as dr
     except Exception:

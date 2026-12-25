@@ -2,8 +2,16 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from typing import Optional
+
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+try:
+    import numpy as _np  # noqa: F401
+    import cv2 as _cv2  # noqa: F401
+except Exception:
+    pass
 
 import PySide6
 from PySide6.QtCore import QEvent, QObject, QPointF, Qt

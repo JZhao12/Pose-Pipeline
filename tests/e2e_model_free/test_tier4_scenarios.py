@@ -163,6 +163,8 @@ def test_t4_s4_teabox_l515_different_intrinsics_depth_scale_e2e(tmp_path):
 def test_t4_s5_online_replay_live_model_free_onboarding_and_mode_switch(tmp_path):
     """Scenario 5: Live OnlinePoseBackend + offscreen Qt GUI model-free onboarding -> track -> switch."""
     pytest.importorskip("PySide6")
+    if not os.path.isdir(os.path.join(ASSETS_DIR, "objects", "teabox", "mesh")):
+        pytest.skip("local gitignored assets/objects/teabox asset not present")
     sb = make_model_free_sandbox(
         tmp_path, ["teabox_D435"], num_frames=24, include_masks=False, include_assets=True
     )
@@ -377,6 +379,8 @@ def test_t4_s7_model_based_end_to_end_regression(tmp_path):
         assert pm.shape == (10, 4, 4) and not np.isnan(pm).any()
 
     # 3. OnlinePoseBackend model-based workflow on teabox_D435
+    if not os.path.isdir(os.path.join(ASSETS_DIR, "objects", "teabox", "mesh")):
+        pytest.skip("local gitignored assets/objects/teabox asset not present")
     src = OfflineReplaySource(
         str(sb_single / "offline" / "teabox_D435"),
         fps=30.0,

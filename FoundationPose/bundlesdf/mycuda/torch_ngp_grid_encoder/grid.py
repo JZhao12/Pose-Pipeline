@@ -9,7 +9,14 @@ import torch
 import torch.nn as nn
 from torch.autograd import Function
 from torch.autograd.function import once_differentiable
-from torch.cuda.amp import custom_bwd, custom_fwd
+try:
+    from torch.amp import custom_bwd as _amp_custom_bwd, custom_fwd as _amp_custom_fwd
+    def _custom_fwd(fn):
+        return _amp_custom_fwd(device_type="cuda")(fn)
+    def _custom_bwd(fn):
+        return _amp_custom_bwd(device_type="cuda")(fn)
+except ImportError:
+    from torch.cuda.amp import custom_bwd as _custom_bwd, custom_fwd as _custom_fwd
 from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 from torch.utils.cpp_extension import load
@@ -23,7 +30,7 @@ _gridtype_to_id = {
 
 class _grid_encode(Function):
     @staticmethod
-    @custom_fwd
+    @_custom_fwd
     def forward(ctx, inputs, embeddings, offsets, per_level_scale, base_resolution, calc_grad_inputs=False, gridtype=0, align_corners=False):
         # inputs: [B, D], float in [0, 1]
         # embeddings: [sO, C], float
@@ -38,8 +45,21 @@ class _grid_encode(Function):
         S = np.log2(per_level_scale)
         H = base_resolution
 
-        if torch.is_autocast_enabled() and C % 2 == 0:
-            embeddings = embeddings.to(torch.half)
+        autocast_on = (
+            torch.is_autocast_enabled("cuda")
+            if hasattr(torch, "is_autocast_enabled")
+            else False
+        )
+        if autocast_on and C % 2 == 0:
+            ac_dtype = (
+                torch.get_autocast_dtype("cuda")
+                if hasattr(torch, "get_autocast_dtype")
+                else torch.get_autocast_gpu_dtype()
+            )
+            if ac_dtype == torch.float16:
+                embeddings = embeddings.to(torch.half)
+            elif ac_dtype == torch.bfloat16 and embeddings.dtype != torch.float32:
+                embeddings = embeddings.to(torch.float32)
 
         outputs = torch.empty(L, B, C, device=inputs.device, dtype=embeddings.dtype)
 
@@ -60,7 +80,7 @@ class _grid_encode(Function):
         return outputs
 
     @staticmethod
-    @custom_bwd
+    @_custom_bwd
     def backward(ctx, grad):
 
         inputs, embeddings, offsets, dy_dx = ctx.saved_tensors

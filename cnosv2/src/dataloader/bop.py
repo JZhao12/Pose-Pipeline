@@ -290,7 +290,7 @@ if __name__ == "__main__":
         ]
     )
     dataset = BOPTemplate(
-        template_dir="/home/nguyen/Documents/datasets/gotrack_root_dir/datasets/hot3d/onboarding_static",
+        template_dir=os.environ.get("BOP_TEMPLATE_DIR", "./datasets/hot3d/onboarding_static"),
         obj_ids=None,
         level_templates=0,
         pose_distribution="all",

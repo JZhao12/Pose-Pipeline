@@ -597,10 +597,20 @@ def test_t5_gap6_aspect_ratio_16_9_not_clamped_at_min_size(tmp_path, qt_app):
     win = OnlineMainWindow(backend=be, initial_mode="model-free")
     win.show()
     try:
-        assert _pump(qt_app, lambda: be.state == OnlineState.IDLE)
-        win.video_frame.resize(260, 195)
+        # 先等待初始 640x480 暂停预览帧完成回调渲染，避免异步到达的 4:3 首帧回调覆盖后续 set_aspect_ratio(1280, 720)
+        assert _pump(
+            qt_app,
+            lambda: (
+                be.state == OnlineState.IDLE
+                and win.video_label.pixmap() is not None
+                and not win.video_label.pixmap().isNull()
+            ),
+            timeout_s=3.0,
+        )
+        qt_app.processEvents()
+        win.video_frame.setFixedSize(260, 195)
         win.video_frame.set_aspect_ratio(1280, 720)
-        win.aux_frame.resize(180, 135)
+        win.aux_frame.setFixedSize(180, 135)
         win.aux_frame.set_aspect_ratio(1280, 720)
         qt_app.processEvents()
 

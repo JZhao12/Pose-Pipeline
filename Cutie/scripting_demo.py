@@ -49,7 +49,7 @@ def overlay_mask_on_image(image, mask):
 
 
 @torch.inference_mode()
-@torch.cuda.amp.autocast()
+@torch.amp.autocast('cuda')
 def main():
     # obtain the Cutie model with default parameters -- skipping hydra configuration
     cutie = get_default_model()
@@ -59,7 +59,7 @@ def main():
     # you might want to experiment with different sizes, -1 keeps the original size
     processor.max_internal_size = -1
 
-    image_path = '/home/admin01/Data/PsiRobot/dataset-postprocess/test/raw_data_labeled_indiced_v3/episode/133850/camera/d455_2/color'
+    image_path = os.environ.get("CUTIE_DEMO_IMAGE_DIR", "./demo_data/color")
     # ordering is important
     images = sorted(os.listdir(image_path))
     images.reverse()
@@ -68,7 +68,7 @@ def main():
     # NOTE: this should be a grayscale mask or a indexed (with/without palette) mask,
     # and definitely NOT a colored RGB image
     # https://pillow.readthedocs.io/en/stable/handbook/concepts.html: mode "L" or "P"
-    mask = Image.open('/home/admin01/Data/PsiRobot/dataset-postprocess/test/temp_masks/episode/133850/d455_2/1x4_0/init_mask_395.png')
+    mask = Image.open(os.environ.get("CUTIE_DEMO_INIT_MASK", "./demo_data/init_mask.png"))
     assert mask.mode in ['L', 'P']
     
     if mask.mode != 'P':
@@ -105,7 +105,7 @@ def main():
         mask = Image.fromarray(mask.cpu().numpy().astype(np.uint8))
         mask.putpalette(palette)
 
-        save_dir = "/home/admin01/Data/PsiRobot/dataset-postprocess/test/cutie_mask_seq"
+        save_dir = os.environ.get("CUTIE_DEMO_SAVE_DIR", "./outputs/cutie_mask_seq")
         os.makedirs(save_dir, exist_ok=True)
 
         overlaid_img = overlay_mask_on_image(image.copy(), mask.copy())

@@ -28,7 +28,7 @@ if os.path.isdir(os.path.join(_CANDIDATE_ROOT, "src")):
 elif os.path.isdir(os.path.join(os.getcwd(), "src")):
     ROOT = os.getcwd()
 else:
-    ROOT = "/home/work/jianyu/Pose-Pipeline"
+    ROOT = str(Path(__file__).resolve().parents[1])
 
 SRC_DIR = os.path.join(ROOT, "src")
 FP_DIR = os.path.join(ROOT, "FoundationPose")

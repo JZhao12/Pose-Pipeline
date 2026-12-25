@@ -471,11 +471,13 @@ def test_t5_cnos_discover_instances_fallback_and_missing_ply(tmp_path):
 
 
 def test_t5_readme_cnos_and_eval_bop_all_synced():
-    """G5: README.md documents --mask_source cutie|gt|cnos, zero-GT cnos mode, and eval_bop_all.py in layout."""
+    """G5: README.md documents cutie/gt/cnos --mask_source modes, zero-GT cnos mode, and eval_bop_all.py in layout."""
     with open(os.path.join(ROOT, "README.md"), "r", encoding="utf-8") as f:
         readme = f.read()
 
-    assert "--mask_source cutie|gt|cnos" in readme
+    assert "--mask_source cnos" in readme
+    assert "--mask_source cutie" in readme
+    assert "--mask_source gt" in readme
     assert "`--mask_source cnos`" in readme
     assert "eval_bop_all.py" in readme
 

@@ -305,3 +305,131 @@ with initialize_config_dir(version_base=None, config_dir=os.path.abspath("config
 print("SAM2_GH_OK")
 """
     _run(tmp_path, ["-c", code_gh], cwd=cnos_dir)
+
+
+def test_v23_mycuda_rebuilt_extensions_stream_bounds_nan_and_bf16_amp():
+    """Verify rebuilt mycuda extensions (V-23 + R2 N-11/N-12) in an isolated subprocess
+    (matching the other GPU smoke tests to avoid C++/Qt/Open3D teardown ABI clashes):
+    - Both common.so and gridencoder.so link at::cuda::getCurrentCUDAStream;
+    - Non-default CUDA stream execution for common and GridEncoder forward+backward;
+    - Sub-mm (0.9 mm) metric triangles preserve exact barycentric UV instead of snapping to (1/3,1/3);
+    - Zero-area degenerate triangles & OOB indices yield finite/untouched UVs without NaN;
+    - BF16 & FP16 autocast runs with zero deprecated torch.cuda.amp FutureWarning.
+    """
+    mycuda_dir = os.path.join(ROOT, "FoundationPose", "bundlesdf", "mycuda")
+
+    # 0) Verify both compiled shared objects link getCurrentCUDAStream (N-11)
+    for so_prefix in ("common", "gridencoder"):
+        matches = [f for f in os.listdir(mycuda_dir) if f.startswith(so_prefix + ".") and f.endswith(".so")]
+        assert matches, f"Missing built {so_prefix}*.so in {mycuda_dir}"
+        nm_out = subprocess.check_output(
+            ["nm", "-C", "-u", os.path.join(mycuda_dir, matches[0])], text=True
+        )
+        assert "getCurrentCUDAStream" in nm_out, f"{matches[0]} missing getCurrentCUDAStream symbol"
+
+    code = f"""
+import os, sys, warnings, torch
+if not torch.cuda.is_available():
+    print("NO_CUDA_SKIP")
+    sys.exit(0)
+
+mycuda_dir = {mycuda_dir!r}
+grid_dir = os.path.join(mycuda_dir, "torch_ngp_grid_encoder")
+for p in (mycuda_dir, grid_dir):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import common
+from grid import GridEncoder
+
+# 1) Non-default CUDA stream: valid large tri, valid 0.9mm sub-mm tri (N-12), degenerate tri, OOB fids
+s = torch.cuda.Stream()
+with torch.cuda.stream(s):
+    F = torch.tensor([[0, 1, 2], [3, 4, 5], [6, 7, 8]], dtype=torch.long, device="cuda")
+    V = torch.tensor(
+        [
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+            [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, 0.5],
+            [0.0, 0.0, 0.0], [9e-4, 0.0, 0.0], [0.0, 9e-4, 0.0],
+        ],
+        dtype=torch.float32,
+        device="cuda",
+    )
+    hits = torch.tensor(
+        [
+            [0.2, 0.2, 0.0],
+            [0.5, 0.5, 0.5],
+            [8e-4, 5e-5, 0.0],
+            [0.2, 0.2, 0.0],
+            [0.2, 0.2, 0.0],
+        ],
+        dtype=torch.float32,
+        device="cuda",
+    )
+    fids = torch.tensor([0, 1, 2, -1, 99], dtype=torch.long, device="cuda")
+    uvs_tex = torch.tensor(
+        [
+            [0.0, 0.0], [1.0, 0.0], [0.0, 1.0],
+            [0.25, 0.25], [0.5, 0.5], [0.75, 0.75],
+            [0.0, 0.0], [1.0, 0.0], [0.0, 1.0],
+        ],
+        dtype=torch.float32,
+        device="cuda",
+    )
+    uvs_out = torch.full((5, 2), -9.0, dtype=torch.float32, device="cuda")
+    common.rayColorToTextureImageCUDA(F, V, hits, fids, uvs_tex, uvs_out)
+
+    ray_idx = torch.tensor([0, 0, 1], dtype=torch.long, device="cuda")
+    d_io = torch.tensor([[0.2, 0.4], [0.5, 0.7], [0.3, 0.6]], dtype=torch.float32, device="cuda")
+    uniq_ids = torch.tensor([0, 1], dtype=torch.long, device="cuda")
+    starts = torch.tensor([-5, 99], dtype=torch.long, device="cuda")
+    padded = common.postprocessOctreeRayTracing(ray_idx, d_io, uniq_ids, starts, 2, 2)
+s.synchronize()
+assert torch.isfinite(uvs_out[0]).all()
+assert torch.isfinite(uvs_out[1]).all()
+expected_submm = torch.tensor([8.0 / 9.0, 0.5 / 9.0], dtype=torch.float32, device="cuda")
+assert torch.allclose(uvs_out[2], expected_submm, atol=1e-4), f"Sub-mm UV corrupted: {{uvs_out[2].tolist()}}"
+assert float(uvs_out[3, 0].item()) == -9.0
+assert float(uvs_out[4, 0].item()) == -9.0
+assert torch.isfinite(padded).all()
+
+# 2) GridEncoder on non-default CUDA stream under BF16 & FP16 autocast with zero FutureWarning (N-11)
+enc = GridEncoder(
+    input_dim=3, n_levels=4, level_dim=2, base_resolution=16, log2_hashmap_size=12, desired_resolution=64
+).cuda()
+x = torch.rand((64, 3), device="cuda", dtype=torch.float32, requires_grad=True)
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always", FutureWarning)
+    s_grid = torch.cuda.Stream()
+    with torch.cuda.stream(s_grid):
+        for dtype in (torch.bfloat16, torch.float16):
+            enc.zero_grad(set_to_none=True)
+            if x.grad is not None:
+                x.grad.zero_()
+            with torch.amp.autocast("cuda", dtype=dtype):
+                y = enc(x * 0.5)
+                loss = y.float().sum()
+            loss.backward()
+            assert torch.isfinite(y).all()
+            assert enc.embeddings.grad is not None and torch.isfinite(enc.embeddings.grad).all()
+            assert x.grad is not None and torch.isfinite(x.grad).all()
+    s_grid.synchronize()
+amp_warns = [w for w in caught if "custom_fwd" in str(w.message) or "custom_bwd" in str(w.message)]
+assert amp_warns == [], f"Unexpected deprecated AMP warnings: {{[str(w.message) for w in amp_warns]}}"
+print("MYCUDA_GPU_OK")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, (
+        f"mycuda subprocess failed (rc={proc.returncode})\n"
+        f"--- stdout ---\n{proc.stdout[-2000:]}\n--- stderr ---\n{proc.stderr[-2000:]}"
+    )
+    if "NO_CUDA_SKIP" in proc.stdout:
+        pytest.skip("CUDA unavailable")
+    assert "MYCUDA_GPU_OK" in proc.stdout

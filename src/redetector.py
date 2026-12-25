@@ -99,6 +99,8 @@ def _cnos_import_context(cnos_dir: str):
     }
     existing_src = sys.modules.get("src")
     need_swap = False
+    had_prior_cnos_only_src = False
+    prior_cnos_modules: dict[str, object] = {}
     if existing_src is not None:
         src_file = getattr(existing_src, "__file__", "") or ""
         src_paths = [os.path.abspath(p) for p in (getattr(existing_src, "__path__", []) or [])]
@@ -112,6 +114,11 @@ def _cnos_import_context(cnos_dir: str):
             for k in list(sys.modules.keys()):
                 if k == "src" or k.startswith("src."):
                     saved_src_modules[k] = sys.modules.pop(k)
+        else:
+            had_prior_cnos_only_src = True
+            for k, v in list(sys.modules.items()):
+                if k == "src" or k.startswith("src."):
+                    prior_cnos_modules[k] = v
 
     filtered_path = []
     for p in sys.path:
@@ -129,11 +136,13 @@ def _cnos_import_context(cnos_dir: str):
     finally:
         sys.path = saved_path
         importlib.invalidate_caches()
+        for k in list(sys.modules.keys()):
+            if k == "src" or k.startswith("src."):
+                sys.modules.pop(k, None)
         if need_swap:
-            for k in list(sys.modules.keys()):
-                if k == "src" or k.startswith("src."):
-                    sys.modules.pop(k, None)
             sys.modules.update(saved_src_modules)
+        elif had_prior_cnos_only_src:
+            sys.modules.update(prior_cnos_modules)
 
 
 class BaseReDetector(ABC):

@@ -84,10 +84,9 @@ def AABB_to_OBB(AABB):
 
 
 if __name__ == "__main__":
-    mesh_path = (
-        "/media/nguyen/Data/dataset/ShapeNet/ShapeNetCore.v2/"
-        "03001627/1016f4debe988507589aae130c1f06fb/models/model_normalized.obj"
-    )
+    import os
+
+    mesh_path = os.environ.get("CNOS_DEMO_MESH", "./datasets/demo/model_normalized.obj")
     mesh = load_mesh(mesh_path)
     bbox = get_bbox_from_mesh(mesh)
     # create a visualization scene with rays, hits, and mesh

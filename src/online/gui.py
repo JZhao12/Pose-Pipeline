@@ -10,14 +10,22 @@
 - 完整生命周期清理（重写 closeEvent 释放 RealSense 与后台线程）
 """
 import datetime
+import os
 import queue
 import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+try:
+    import cv2  # noqa: F401 - 确保原生图像库在 PySide6/Qt 之前加载
+except Exception:
+    pass
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -164,11 +172,10 @@ class _AspectRatioContainer(QFrame):
 class _InteractiveVideoLabel(QLabel):
     """支持 KeepAspectRatio 坐标反映射与 model-free 2D BBox/Points 交互提示的视频视图。"""
 
-    bbox_selected = Signal(float, float, float, float)
-    points_changed = Signal(list)
-
     def __init__(self, text: str = "", parent: Optional[QWidget] = None):
         super().__init__(text, parent)
+        self.bbox_selected = _SignalSlot()
+        self.points_changed = _SignalSlot()
         self._raw_img_size: Optional[Tuple[int, int]] = None  # (H, W)
         self._prompt_enabled: bool = False
         self._can_prompt_fn: Optional[Callable[[], bool]] = None
@@ -319,42 +326,45 @@ class _InteractiveVideoLabel(QLabel):
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        if not self._prompt_enabled:
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
+        try:
+            super().paintEvent(event)
+            if not self._prompt_enabled:
+                return
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing, True)
 
-        box = None
-        if self._dragging and self._drag_start_img is not None and self._drag_curr_img is not None:
-            box = (
-                min(self._drag_start_img[0], self._drag_curr_img[0]),
-                min(self._drag_start_img[1], self._drag_curr_img[1]),
-                max(self._drag_start_img[0], self._drag_curr_img[0]),
-                max(self._drag_start_img[1], self._drag_curr_img[1]),
-            )
-        elif self._bbox_xyxy is not None:
-            box = self._bbox_xyxy
+            box = None
+            if self._dragging and self._drag_start_img is not None and self._drag_curr_img is not None:
+                box = (
+                    min(self._drag_start_img[0], self._drag_curr_img[0]),
+                    min(self._drag_start_img[1], self._drag_curr_img[1]),
+                    max(self._drag_start_img[0], self._drag_curr_img[0]),
+                    max(self._drag_start_img[1], self._drag_curr_img[1]),
+                )
+            elif self._bbox_xyxy is not None:
+                box = self._bbox_xyxy
 
-        if box is not None and self._prompt_mode == "bbox":
-            tl = self.image_to_widget_xy(box[0], box[1])
-            br = self.image_to_widget_xy(box[2], box[3])
-            if tl is not None and br is not None:
-                pen = QPen(QColor(0, 230, 255), 2, Qt.DashLine if self._dragging else Qt.SolidLine)
-                painter.setPen(pen)
-                painter.drawRect(QRectF(QPointF(tl[0], tl[1]), QPointF(br[0], br[1])))
+            if box is not None and self._prompt_mode == "bbox":
+                tl = self.image_to_widget_xy(box[0], box[1])
+                br = self.image_to_widget_xy(box[2], box[3])
+                if tl is not None and br is not None:
+                    pen = QPen(QColor(0, 230, 255), 2, Qt.DashLine if self._dragging else Qt.SolidLine)
+                    painter.setPen(pen)
+                    painter.drawRect(QRectF(QPointF(tl[0], tl[1]), QPointF(br[0], br[1])))
 
-        if self._prompt_mode == "points":
-            for ix, iy, lbl in self._points:
-                wpt = self.image_to_widget_xy(ix, iy)
-                if wpt is None:
-                    continue
-                color = QColor(50, 230, 90) if lbl == 1 else QColor(240, 70, 70)
-                painter.setPen(QPen(QColor(255, 255, 255), 2))
-                painter.setBrush(color)
-                painter.drawEllipse(QPointF(wpt[0], wpt[1]), 5.0, 5.0)
+            if self._prompt_mode == "points":
+                for ix, iy, lbl in self._points:
+                    wpt = self.image_to_widget_xy(ix, iy)
+                    if wpt is None:
+                        continue
+                    color = QColor(50, 230, 90) if lbl == 1 else QColor(240, 70, 70)
+                    painter.setPen(QPen(QColor(255, 255, 255), 2))
+                    painter.setBrush(color)
+                    painter.drawEllipse(QPointF(wpt[0], wpt[1]), 5.0, 5.0)
 
-        painter.end()
+            painter.end()
+        finally:
+            _ensure_py_none_refcount_floor()
 
 
 _STATE_STYLE = {

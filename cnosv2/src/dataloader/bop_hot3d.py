@@ -137,7 +137,7 @@ if __name__ == "__main__":
     )
 
     dataset = BaseBOPHOT3D(
-        root_dir="/home/prithv/workplace/code/hot3d/cnos/cnos/datasets/bop23_challenge/datasets/hot3d",
+        root_dir=os.environ.get("HOT3D_DIR", "./datasets/hot3d"),
         processing_config=processing_config,
     )
 

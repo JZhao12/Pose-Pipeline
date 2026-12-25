@@ -1337,14 +1337,29 @@ def test_t1_f8_04_replay_widget_pause_step_restart_and_depth_aux(tmp_path, qt_ap
 
 
 @pytest.mark.contract
-def test_t1_f8_05_realsense_source_validation_and_assets_discovery_contract():
-    """RealSenseSource parameter contract and assets.discover_objects on repo assets/objects."""
+def test_t1_f8_05_realsense_source_validation_and_assets_discovery_contract(tmp_path):
+    """RealSenseSource parameter contract and assets.discover_objects (fresh-clone safe)."""
+    import trimesh
+
     rs_src = RealSenseSource(width=640, height=480, fps=30)
     assert not rs_src.is_open
     rs_src.close()  # idempotent before start
 
-    found = discover_objects(ASSETS_OBJECTS_DIR)
+    # Fresh-clone safe synthetic discovery check under tmp_path
+    synth_root = tmp_path / "assets_objects"
     for name in ("ball", "medbox", "teabox"):
-        assert name in found
-        mesh = load_mesh_as_trimesh(found[name].mesh_path)
+        mesh_dir = synth_root / name / "mesh"
+        mesh_dir.mkdir(parents=True, exist_ok=True)
+        trimesh.creation.box(extents=[0.08, 0.08, 0.08]).export(str(mesh_dir / "mesh.obj"))
+    found_synth = discover_objects(str(synth_root))
+    for name in ("ball", "medbox", "teabox"):
+        assert name in found_synth
+        mesh = load_mesh_as_trimesh(found_synth[name].mesh_path)
         assert len(mesh.vertices) > 0 and np.max(mesh.extents) < 1.0
+
+    # When local gitignored assets/objects exist on the workstation, validate them too
+    found_local = discover_objects(ASSETS_OBJECTS_DIR)
+    for name, asset in found_local.items():
+        if name in ("ball", "medbox", "teabox"):
+            mesh = load_mesh_as_trimesh(asset.mesh_path)
+            assert len(mesh.vertices) > 0 and np.max(mesh.extents) < 1.0

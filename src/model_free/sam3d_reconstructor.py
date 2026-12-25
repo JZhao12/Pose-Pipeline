@@ -806,18 +806,28 @@ class _Sam3DPersistentWorker:
         self._stderr_path: Optional[Path] = None
         self._stderr_fh: Optional[Any] = None
         self._idle_timer: Optional[threading.Timer] = None
+        self._timer_gen: int = 0
+        self._active_inferences: int = 0
         self._read_buf = bytearray()
 
     def _cancel_timer_locked(self) -> None:
+        self._timer_gen += 1
         if self._idle_timer is not None:
             self._idle_timer.cancel()
             self._idle_timer = None
+
+    def _on_idle_timer(self, expected_gen: int) -> None:
+        with self._lock:
+            if expected_gen != self._timer_gen or self._active_inferences > 0:
+                return
+            self._kill_locked()
 
     def _schedule_idle_shutdown_locked(self, idle_timeout_s: float) -> None:
         self._cancel_timer_locked()
         if idle_timeout_s <= 0.0:
             return
-        timer = threading.Timer(idle_timeout_s, self.shutdown)
+        gen = self._timer_gen
+        timer = threading.Timer(idle_timeout_s, self._on_idle_timer, args=(gen,))
         timer.daemon = True
         timer.start()
         self._idle_timer = timer
@@ -997,8 +1007,10 @@ class _Sam3DPersistentWorker:
             os.environ.get("SAM3D_WORKER_IDLE_TIMEOUT_S", str(_SAM3D_DEFAULT_IDLE_TIMEOUT_S))
         )
         with self._lock:
+            self._active_inferences += 1
             self._cancel_timer_locked()
             deadline = time.monotonic() + float(timeout_s)
+            force_depth_reload = False
             try:
                 for attempt in range(2):
                     was_reused = (self._proc is not None and self._proc.poll() is None)
@@ -1006,7 +1018,7 @@ class _Sam3DPersistentWorker:
                         repo_dir,
                         ckpt_path,
                         py_runner,
-                        load_depth_model=need_depth_model or (attempt > 0),
+                        load_depth_model=bool(need_depth_model or force_depth_reload),
                         deadline=deadline,
                         cancel_event=cancel_event,
                     )
@@ -1035,20 +1047,32 @@ class _Sam3DPersistentWorker:
                     if resp.get("ok"):
                         return
                     if resp.get("error") == "RELOAD_NEEDED_DEPTH_MODEL" and attempt == 0:
+                        force_depth_reload = True
                         self._kill_locked()
                         continue
                     raise RuntimeError(f"SAM 3D Objects inference failed: {resp.get('error', 'unknown error')}")
             finally:
+                self._active_inferences = max(0, self._active_inferences - 1)
                 if (
-                    self._proc is not None
+                    self._active_inferences == 0
+                    and self._proc is not None
                     and self._proc.poll() is None
                     and self._idle_timer is None
                 ):
                     self._schedule_idle_shutdown_locked(idle_timeout_s)
 
 
-_SAM3D_PERSISTENT_WORKER = _Sam3DPersistentWorker()
-atexit.register(_SAM3D_PERSISTENT_WORKER.shutdown)
+_S3D_SIBLING_NAME = (
+    "model_free.sam3d_reconstructor"
+    if __name__ == "src.model_free.sam3d_reconstructor"
+    else ("src.model_free.sam3d_reconstructor" if __name__ == "model_free.sam3d_reconstructor" else None)
+)
+_S3D_SIBLING_MOD = sys.modules.get(_S3D_SIBLING_NAME) if _S3D_SIBLING_NAME else None
+if _S3D_SIBLING_MOD is not None and hasattr(_S3D_SIBLING_MOD, "_SAM3D_PERSISTENT_WORKER"):
+    _SAM3D_PERSISTENT_WORKER = _S3D_SIBLING_MOD._SAM3D_PERSISTENT_WORKER
+else:
+    _SAM3D_PERSISTENT_WORKER = _Sam3DPersistentWorker()
+    atexit.register(_SAM3D_PERSISTENT_WORKER.shutdown)
 
 
 def shutdown_sam3d_worker() -> None:
@@ -1090,7 +1114,7 @@ def _run_sam3d_inference(
             "SAM 3D Objects requested, but sam-3d-objects or its checkpoint was not found. "
             "facebook/sam-3d-objects is manually gated on HuggingFace: request access, "
             "clone https://github.com/facebookresearch/sam-3d-objects to third_party/sam-3d-objects "
-            "in an isolated env (/home/work/miniforge3/envs/sam3d), and download weights to "
+            "in an isolated conda env (e.g. $CONDA_PREFIX/../sam3d), and download weights to "
             "third_party/sam-3d-objects/checkpoints/hf/pipeline.yaml (or set SAM3D_CHECKPOINT / SAM3D_PYTHON)."
         )
 
@@ -2056,8 +2080,8 @@ def _bake_sam3d_uv_texture(
                 gx = (2.0 * u_uv / max(float(W - 1), 1.0)) - 1.0
                 gy = (2.0 * v_uv / max(float(H - 1), 1.0)) - 1.0
                 grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)  # (1, tex_res, tex_res, 2)
-                gx_r = (2.0 * (u_uv + 0.5) / max(float(W), 1.0)) - 1.0
-                gy_r = (2.0 * (v_uv + 0.5) / max(float(H), 1.0)) - 1.0
+                gx_r = (2.0 * u_uv / max(float(W), 1.0)) - 1.0
+                gy_r = (2.0 * v_uv / max(float(H), 1.0)) - 1.0
                 grid_rast = torch.stack([gx_r, gy_r], dim=-1).unsqueeze(0)
 
                 rgb_chw = (
@@ -2627,7 +2651,7 @@ def reconstruct_single_view(
         src_vcols_rgb = _extract_vertex_rgb_float(mesh_ob)
 
         max_faces_cfg = int(getattr(cfg, "max_faces", DEFAULT_MF_MAX_FACES))
-        target_faces = min(max_faces_cfg, DEFAULT_MF_MAX_FACES)
+        target_faces = max_faces_cfg if max_faces_cfg > 0 else DEFAULT_MF_MAX_FACES
         mesh_clean, health = postprocess_mesh(
             mesh_ob.vertices,
             mesh_ob.faces,
@@ -2693,3 +2717,10 @@ def reconstruct_single_view(
         occ_mask=occ_mask,
         cancel_event=cancel_event,
     )
+
+
+# 将 'model_free.sam3d_reconstructor' 与 'src.model_free.sam3d_reconstructor' 延迟收敛为同一模块对象，
+# 防止双路径导入实例化两个 _SAM3D_PERSISTENT_WORKER 导致 11+ GB 守护进程孤儿驻留。
+_S3D_SELF_MOD = sys.modules.get(__name__)
+if _S3D_SELF_MOD is not None and _S3D_SIBLING_MOD is not None and _S3D_SIBLING_MOD is not _S3D_SELF_MOD:
+    sys.modules[__name__] = _S3D_SIBLING_MOD

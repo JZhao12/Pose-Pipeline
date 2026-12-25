@@ -675,10 +675,16 @@ class ObjectTrack:
         if not getattr(self, "_last_render_metrics_fresh", True):
             return None
         sil_iou, sil_cov, derr = rc
-        # 严格仅在 3D 深度高度吻合（derr < 10mm）且 2D 掩码覆盖 3D 主体但严重外溢（sil_iou < 0.62）时触发
+        # 严格仅在 3D 深度高度吻合（derr < 10mm）且 2D 掩码覆盖 3D 主体（3D 轮廓召回率 sil_recall >= 0.80）
+        # 但严重外溢（sil_iou < 0.62）时触发；若测试直接手写 _last_render_metrics 未经 _render_consistency，则回退 sil_cov
         if derr is None or sil_iou is None or sil_cov is None:
             return None
-        if derr >= 0.010 or sil_cov < 0.80 or sil_iou >= 0.62:
+        sil_recall_cached = getattr(self, "_last_render_sil_recall", None)
+        if sil_recall_cached is not None and rc == getattr(self, "_last_render_rc_tuple", None):
+            sil_gate = float(sil_recall_cached)
+        else:
+            sil_gate = float(sil_cov)
+        if derr >= 0.010 or sil_gate < 0.80 or sil_iou >= 0.62:
             return None
         glctx = getattr(self.est, "glctx", None)
         mesh_tensors = getattr(self.est, "mesh_tensors", None)
@@ -806,6 +812,8 @@ class ObjectTrack:
         self._bad_track_streak = 0
         self._steady_frame_count = 0
         self._last_render_metrics = None
+        self._last_render_sil_recall = None
+        self._last_render_rc_tuple = None
         self._flip_check_countdown = 5
         self._frames_since_register = 0
         self._flip_vote_axis = -1
@@ -957,7 +965,11 @@ class ObjectTrack:
                 ren_sil_t = ren_d_t > 1e-4
                 n_ren = int(ren_sil_t.sum().item())
                 if n_ren == 0:
-                    return 0.0, 0.0, float("inf")
+                    ret_empty = (0.0, 0.0, float("inf"))
+                    if update_support:
+                        self._last_render_sil_recall = 0.0
+                        self._last_render_rc_tuple = ret_empty
+                    return ret_empty
 
                 mask_t = torch.from_numpy(np.ascontiguousarray(mask_s)).to(device=dev, non_blocking=True)
                 overlap_t = ren_sil_t & mask_t
@@ -966,6 +978,9 @@ class ObjectTrack:
                 union = n_fg + n_ren - inter
                 sil_iou = float(inter / union) if union > 0 else 0.0
                 sil_cov = float(inter / n_fg) if n_fg > 0 else 0.0
+                sil_recall = float(inter / n_ren) if n_ren > 0 else 0.0
+                if update_support:
+                    self._last_render_sil_recall = sil_recall
 
                 if depth_t is not None and torch.is_tensor(depth_t) and depth_t.device == dev:
                     d_gpu = depth_t
@@ -1005,11 +1020,17 @@ class ObjectTrack:
                     ok = torch.isfinite(d_sub) & (d_sub >= 0.001) & (d_sub <= MAX_DEPTH_M)
                     if int(ok.sum().item()) >= 4:
                         render_derr = float(torch.median(torch.abs(r_sub[ok] - d_sub[ok])).item())
-                        return sil_iou, sil_cov, render_derr
+                        ret_rc = (sil_iou, sil_cov, render_derr)
+                        if update_support:
+                            self._last_render_rc_tuple = ret_rc
+                        return ret_rc
 
                 ren_vals = ren_d_t[ren_sil_t]
                 render_derr = float(abs(float(torch.median(ren_vals).item()) - d_med)) if ren_vals.numel() > 0 else float("inf")
-                return sil_iou, sil_cov, render_derr
+                ret_rc = (sil_iou, sil_cov, render_derr)
+                if update_support:
+                    self._last_render_rc_tuple = ret_rc
+                return ret_rc
         except torch.cuda.OutOfMemoryError:
             raise
         except Exception as e:
@@ -1594,12 +1615,12 @@ class ObjectTrack:
                 self._suspect_streak = getattr(self, "_suspect_streak", 0) + 1
                 severe_mismatch = (
                     mask_jump_severe
-                    or post_depth_bad
+                    or eff_post_depth_bad
                     or (post_bbox_bad and biou_t < 0.25 and cover_t < 0.35)
                     or (
                         render_derr_t is not None
                         and (
-                            render_derr_t > max(0.08, 0.55 * diam)
+                            ((not ir_depth_dropout) and render_derr_t > max(0.08, 0.55 * diam))
                             or (sil_iou_t < 0.30 and sil_cov_t < 0.40)
                         )
                     )
@@ -1658,6 +1679,8 @@ class ObjectTrack:
                             self._steady_frame_count = 0
                             self._last_render_metrics = None
                             self._last_render_metrics_fresh = False
+                            self._last_render_sil_recall = None
+                            self._last_render_rc_tuple = None
                             self._flip_vote_axis = -1
                             self._flip_vote_count = 0
                             self._flip_check_countdown = 5
@@ -1683,6 +1706,8 @@ class ObjectTrack:
                         getattr(self, "_steady_frame_count", 0),
                         getattr(self, "_last_render_metrics", None),
                         getattr(self, "_last_render_metrics_fresh", False),
+                        getattr(self, "_last_render_sil_recall", None),
+                        getattr(self, "_last_render_rc_tuple", None),
                         getattr(self, "_flip_check_countdown", 5),
                         getattr(self, "_frames_since_register", 0),
                         getattr(self, "_flip_vote_axis", -1),
@@ -1812,6 +1837,8 @@ class ObjectTrack:
                         self._steady_frame_count,
                         self._last_render_metrics,
                         self._last_render_metrics_fresh,
+                        self._last_render_sil_recall,
+                        self._last_render_rc_tuple,
                         self._flip_check_countdown,
                         self._frames_since_register,
                         self._flip_vote_axis,

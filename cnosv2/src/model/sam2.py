@@ -1,6 +1,7 @@
 # cnos/src/model/sam2.py
 import contextlib
 import logging
+import weakref
 from typing import Any, Dict, List, Optional
 
 import cv2
@@ -10,6 +11,8 @@ import torch.nn.functional as F
 
 from sam2.build_sam import build_sam2
 from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
+
+_SAM2_ENCODER_COMPILE_STATE: "weakref.WeakKeyDictionary[Any, Dict[str, Any]]" = weakref.WeakKeyDictionary()
 
 
 def _build_sam2_direct(model_cfg: str, checkpoint_path: str, device: str = "cuda", apply_postprocessing: bool = False):
@@ -83,7 +86,7 @@ class CustomSam2AutomaticMaskGenerator(SAM2AutomaticMaskGenerator):
         crop_n_points_downscale_factor: int = 1,
         point_grids=None,
         min_mask_region_area: int = 200,
-        output_mode: str = "binary_mask",  # avoid pycocotools dependency :contentReference[oaicite:6]{index=6}
+        output_mode: str = "binary_mask",  # avoid pycocotools dependency
         use_m2m: bool = False,
         multimask_output: bool = True,
         segmentor_width_size: Optional[int] = None,
@@ -143,26 +146,42 @@ class CustomSam2AutomaticMaskGenerator(SAM2AutomaticMaskGenerator):
 
     @contextlib.contextmanager
     def _maybe_compiled_image_encoder(self, model):
-        """Non-mutating runtime dispatch for SAM 2.1 image_encoder: avoids double-compiling
-        process-shared models and cleanly falls back to eager under deterministic mode."""
-        orig_enc = getattr(model, "_pp_eager_image_encoder", None)
-        if orig_enc is None:
+        """Non-mutating runtime dispatch for SAM 2.1 image_encoder: stores compile state in an external
+        WeakKeyDictionary (zero state_dict()/module pollution), checks CUDA placement, and falls back
+        cleanly to eager under deterministic mode."""
+        state = _SAM2_ENCODER_COMPILE_STATE.get(model)
+        if state is None:
             orig_enc = getattr(model, "image_encoder", None)
+            state = {"orig": orig_enc, "compiled": None, "attempted": False}
             if orig_enc is not None:
-                model._pp_eager_image_encoder = orig_enc
+                try:
+                    _SAM2_ENCODER_COMPILE_STATE[model] = state
+                except TypeError:
+                    pass
+        else:
+            orig_enc = state["orig"]
+
         det_on = (
             hasattr(torch, "are_deterministic_algorithms_enabled")
             and torch.are_deterministic_algorithms_enabled()
         )
-        comp_enc = getattr(model, "_pp_compiled_image_encoder", None)
+        enc_on_cuda = False
+        if orig_enc is not None:
+            try:
+                enc_on_cuda = bool(next(orig_enc.parameters()).is_cuda)
+            except StopIteration:
+                enc_on_cuda = False
+
+        comp_enc = state["compiled"]
         if (
             not det_on
+            and enc_on_cuda
             and orig_enc is not None
             and comp_enc is None
-            and not getattr(model, "_pp_compile_attempted", False)
+            and not state["attempted"]
             and torch.cuda.is_available()
         ):
-            model._pp_compile_attempted = True
+            state["attempted"] = True
             try:
                 try:
                     from config import ensure_writable_compile_cache, is_torch_compile_enabled
@@ -171,12 +190,12 @@ class CustomSam2AutomaticMaskGenerator(SAM2AutomaticMaskGenerator):
                 if is_torch_compile_enabled(deterministic=False):
                     ensure_writable_compile_cache()
                     comp_enc = torch.compile(orig_enc, mode="default")
-                    model._pp_compiled_image_encoder = comp_enc
+                    state["compiled"] = comp_enc
                     logging.info("SAM 2.1 image_encoder 已启用 torch.compile(mode='default')")
             except Exception as exc:
                 logging.debug("SAM 2.1 torch.compile skipped (%s)", exc)
 
-        use_compiled = (not det_on) and (comp_enc is not None)
+        use_compiled = (not det_on) and enc_on_cuda and (comp_enc is not None)
         if use_compiled and getattr(model, "image_encoder", None) is not comp_enc:
             model.image_encoder = comp_enc
             try:

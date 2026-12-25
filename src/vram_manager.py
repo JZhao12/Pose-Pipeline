@@ -10,11 +10,28 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import sys
 import threading
 from typing import Any, Dict, Optional, Tuple
 
 _SAM2_LOCK = threading.Lock()
 _SHARED_SAM2_CACHE: Dict[Tuple[str, str, bool], Any] = {}
+
+
+def _same_torch_device(dev_a: Any, dev_b: Any) -> bool:
+    """比较两个 torch.device 是否指向同一逻辑设备（将 'cuda' 与 'cuda:<current>' 归一化对齐）。"""
+    import torch
+
+    da = torch.device(dev_a)
+    db = torch.device(dev_b)
+    if da.type != db.type:
+        return False
+    if da.type == "cuda":
+        cur_idx = torch.cuda.current_device() if torch.cuda.is_available() else 0
+        ia = cur_idx if da.index is None else int(da.index)
+        ib = cur_idx if db.index is None else int(db.index)
+        return ia == ib
+    return da.index == db.index
 
 
 def get_shared_sam2_model(
@@ -49,7 +66,7 @@ def get_shared_sam2_model(
         else:
             try:
                 cur_dev = next(model.parameters()).device
-                if str(cur_dev) != str(torch.device(resolved_device)):
+                if not _same_torch_device(cur_dev, resolved_device):
                     model.to(resolved_device).eval()
             except Exception as exc:
                 logging.warning(f"共享 SAM 2.1 迁移至 {resolved_device} 失败：{exc}")
@@ -112,15 +129,26 @@ def offload_components_for_reconstruction(
                 logging.warning(f"VRAM 调度卸载 {name} 失败（继续运行）：{exc}")
 
     offload_shared_sam2_to_cpu()
-    # 同步释放 LoFTR 缓存，避免多视角位姿估计残留显存挤占 SAM 3D / 2DGS
-    try:
+    # 同步释放 LoFTR 缓存：清理所有已加载命名空间别名，避免双路径导入脑裂残留显存
+    cleared_any_loftr = False
+    for _pe_mod_name in ("src.model_free.pose_estimator", "model_free.pose_estimator"):
+        _pe_mod = sys.modules.get(_pe_mod_name)
+        _clear_fn = getattr(_pe_mod, "clear_loftr_cache", None) if _pe_mod is not None else None
+        if callable(_clear_fn):
+            try:
+                _clear_fn()
+                cleared_any_loftr = True
+            except Exception:
+                pass
+    if not cleared_any_loftr:
         try:
-            from model_free.pose_estimator import clear_loftr_cache
-        except ImportError:
-            from src.model_free.pose_estimator import clear_loftr_cache
-        clear_loftr_cache()
-    except Exception:
-        pass
+            try:
+                from src.model_free.pose_estimator import clear_loftr_cache
+            except ImportError:
+                from model_free.pose_estimator import clear_loftr_cache
+            clear_loftr_cache()
+        except Exception:
+            pass
     gc.collect()
     if torch.cuda.is_available():
         try:
@@ -164,3 +192,21 @@ def restore_components_after_reconstruction(
                 fn()
             except Exception as exc:
                 logging.warning(f"VRAM 调度恢复 {name} 失败：{exc}")
+
+
+# 将 'vram_manager' 与 'src.vram_manager' 延迟双向收敛为同一单例模块对象，
+# 绝不在父包 'src' 尚未加载时预填 'src.vram_manager'（防止 PEP 420 命名空间与 cnosv2 冲突）。
+_SELF_MOD = sys.modules.get(__name__)
+if _SELF_MOD is not None:
+    _other_name = (
+        "vram_manager"
+        if __name__ == "src.vram_manager"
+        else ("src.vram_manager" if __name__ == "vram_manager" else None)
+    )
+    _existing = sys.modules.get(_other_name) if _other_name else None
+    if _existing is not None and _existing is not _SELF_MOD:
+        _SHARED_SAM2_CACHE = getattr(_existing, "_SHARED_SAM2_CACHE", _SHARED_SAM2_CACHE)
+        _SAM2_LOCK = getattr(_existing, "_SAM2_LOCK", _SAM2_LOCK)
+        sys.modules[__name__] = _existing
+    elif __name__ == "src.vram_manager":
+        sys.modules["vram_manager"] = _SELF_MOD

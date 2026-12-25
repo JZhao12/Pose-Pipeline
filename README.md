@@ -110,7 +110,7 @@ Evaluated on all **12 full video sequences** from [`ycbv_test_all.zip`](https://
 | `000055` | 1,829 | 6 | 99.98% | 3.41 / 2.91 | 4.29 / 3.30 | 4.29 / 3.59 | 99.98% |
 | `000056` | 1,225 | 4 | 100.00% | 2.56 / 2.56 | 2.97 / 2.35 | 3.53 / 3.10 | 100.00% |
 | `000057` | 1,871 | 5 | 100.00% | 3.69 / 3.42 | 2.52 / 2.38 | 3.21 / 3.27 | 100.00% |
-| `000058` | 1,719 | 4 | 99.99% | 1.66 / 1.50 | 2.02 / 1.96 | 2.39 / 2.31 | 99.99% |
+| `000058` | 1,719 | 4 | 100.00% | 1.66 / 1.50 | 2.02 / 1.96 | 2.39 / 2.31 | 99.99% |
 | `000059` | 1,863 | 6 | 99.41% | 2.37 / 2.16 | 6.86 / 3.02 | 4.45 / 2.85 | 97.33% |
 
 </details>
@@ -257,27 +257,27 @@ while True:
 
 ```bash
 # Record a new RealSense RGB-D sequence (Space to record, q to quit):
-python src/run_realsense.py --obj_path <name> --width 640 --height 480 --fps 30
+python src/run_realsense.py --obj_path medbox_D435 --width 640 --height 480 --fps 30
 
 # Optional offline frame-0 CNOS mask generation:
-bash cnosv2/src/scripts/render_pipeline.sh <name>
-bash cnosv2/src/scripts/inference_pipeline.sh <name> 000000
+bash cnosv2/src/scripts/render_pipeline.sh medbox_D435
+bash cnosv2/src/scripts/inference_pipeline.sh medbox_D435 000000
 
 # Offline Single-Object (Model-Based):
-PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase <name> \
-    --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 [--symmetry_file <path.json>] [--seed 0] [--no_vis]
+PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase medbox_D435 \
+    --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 [--symmetry_file offline/medbox_D435/symmetry.json] [--seed 0] [--no_vis]
 
 # Offline Single-Object (Model-Free):
-PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase <name> --mode model-free \
-    --prompt-bbox "x1,y1,x2,y2" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
+PYOPENGL_PLATFORM=egl python src/run_offline.py --testcase medbox_D435 --mode model-free \
+    --prompt-bbox "180,140,420,360" --recon-method sam3d_hybrid --onboarding-frames 60 [--no_vis]
 
 # Offline Multi-Object (Model-Based or Model-Free):
-PYOPENGL_PLATFORM=egl python src/run_offline_multi.py --testcases "<name_a>,<name_b>" \
+PYOPENGL_PLATFORM=egl python src/run_offline_multi.py --testcases "medbox_D435,teabox_D435" \
     --est_refine_iter 5 --track_refine_iter 2 --kf_scale 0.05 \
-    [--symmetry_files "<sym_a.json>,<sym_b.json>"] [--mode model-based|model-free] [--seed 0] [--no_vis]
+    [--symmetry_files "offline/medbox_D435/symmetry.json,offline/teabox_D435/symmetry.json"] [--mode model-based|model-free] [--seed 0] [--no_vis]
 
 # Encode visualization PNGs to MP4:
-python src/run_offline_video.py --testcase <name> --fps 30
+python src/run_offline_video.py --testcase medbox_D435 --fps 30
 ```
 
 ### Mode 6: BOP / YCB-Video Evaluation (`cutie` / `gt` / zero-GT `cnos`)
@@ -319,7 +319,7 @@ PYOPENGL_PLATFORM=egl python src/eval_model_free_recon.py \
 | `src/online/` | Real-time online backend (`backend.py`), PySide6 GUI (`gui.py`, `theme.py`), embedded 3D preview (`preview3d.py`), CNOS service (`cnos_service.py`), camera/replay sources (`camera.py`), ZeroMQ publisher (`pose_publisher.py`), asset manager (`assets.py`) | Yes |
 | `src/utils/` | `kalman_filter_6d.py`, `pose_utils.py`, `bop_utils.py`, `cnos_utils.py`, `offline_io.py`, `visualization.py` | Yes |
 | `scripts/` | Idempotent reconstruction dependency setup/verification script (`setup_recon_deps.sh`) | Yes |
-| `tests/` | 559 tests across core CPU unit tests, E2E online client (Tier 1–4), model-free E2E, Tier-5 adversarial, determinism, GPU smoke, online GPU, and RealSense D435 hardware tests | Yes |
+| `tests/` | 626 unique tests across core CPU unit tests, code-review hardening regressions (`test_code_review_hardening.py`), E2E online client (Tier 1–4), model-free E2E, Tier-5 adversarial, determinism, GPU smoke (including `mycuda`), online GPU, and RealSense D435 hardware tests | Yes |
 | `docs/` | `GUIDE_ZH.md`, `PROJECT_MEMORY.md`, README figures (`docs/images/`), CNOS upstream diff patch | Yes |
 | `assets/objects/` | Online CAD object library (`<name>/mesh/mesh.obj` + optional `symmetry.json`) | Layout README only |
 | `FoundationPose/` | Vendored FoundationPose (CUDA 12.8 / C++17 fixes, C2F registration, LOD rasterization, `B=1..16` CUDA Graphs, `predict_multi` with GPU `occ_roi`, deterministic seeding). NVIDIA non-commercial license | Yes (source only) |
@@ -397,7 +397,7 @@ cd ..
 ```bash
 pip install -e Cutie "numpy==1.26.4" "huggingface-hub>=0.34.0,<1.0" "gradio<6" \
     "wandb>=0.19" "warp-lang>=1.7,<2" "ml-dtypes==0.5.4"
-pip install pyrealsense2==2.53.1.4623 PySide6 pyzmq pytest
+pip install pyrealsense2==2.53.1.4623 "PySide6==6.11.3" pyzmq pytest
 
 # Install & verify gsplat==1.5.3 (2DGS) and pre-cache kornia LoFTR without touching core pins:
 bash scripts/setup_recon_deps.sh
@@ -440,7 +440,7 @@ git -C third_party/sam-3d-objects checkout f91db411c50efee93d8db7aeb323885650f6f
 - **Offline Sequences (`offline/<name>/`)**: `rgb/000000.png..`, `depth/000000.png..` (16-bit raw depth), `masks/000000.png` (`0/255`, frame-0 only), `mesh/mesh.obj` (+ `.mtl`/textures, in **meters**), `cam_K.txt` (`3×3`), `depth_scale.txt` (meters per raw unit, e.g., `0.001` for D435), and optional `symmetry.json` (BOP schema with `"unit": "m" | "mm"`, `"symmetries_discrete"`, `"symmetries_continuous"`).
 - **Online Assets (`assets/objects/<name>/`)**: `mesh/mesh.obj` (or `.ply`) in **meters** + optional `symmetry.json`. Rendered 162-view CNOS templates & DINOv3 features are fingerprinted and cached under `cache/templates/<name>/` (`meta.json`, `ref_feats.pt`, optional `*.png`).
 - **Offline Outputs (`results/<name>/`)**: `ob_in_cam/<frame>.txt` (`4×4`, **original mesh frame**, meters), `pose.npy` (`(N,4,4)`, failed frames `NaN`), `bbox_2d.txt` (`x y w h`, lost = `-1 -1 0 0`), `pose_visualization/`, `reconstructed_model/model.obj` (in model-free mode). Multi-object `run_offline_multi.py` writes combined `pose_visualization/` under the **first** testcase only.
-- **BOP Outputs (`results/<prefix><scene>/`)**: per-object `obj_<id>[_<inst>]/`, `bop_results.csv` (official BOP CSV with `t` in mm), `eval.json`, `frame_ids.txt`, `run.log`, optional `pose_vis.mp4`; batch summary under `results/<prefix>summary/eval_summary.json`.
+- **BOP Outputs (`results/<prefix><scene>/`)**: per-object `obj_<id>[_<inst>]/`, `bop_results.csv` (official BOP CSV with `t` in mm), `eval.json`, `frame_ids.txt`, `run.log`, optional `pose_vis.mp4`; batch summary under `results/bop_phase3_all12/summary_all12/eval_summary.json` (default `results/<prefix>summary/eval_summary.json` unless overridden via `--summary_dir`).
 
 </details>
 
@@ -468,7 +468,7 @@ git -C third_party/sam-3d-objects checkout f91db411c50efee93d8db7aeb323885650f6f
 
 ### Common Debugging Recipes
 
-1. **Camera-Free Online Debugging**: Always reproduce online issues first with `PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/<seq> --object <name> --start_paused` and use **`Step`** to inspect single-frame masks, 3D alignment, and telemetry without live sensor variance.
+1. **Camera-Free Online Debugging**: Always reproduce online issues first with `PYOPENGL_PLATFORM=egl python src/run_online.py --replay offline/medbox_D435 --object medbox --start_paused` and use **`Step`** to inspect single-frame masks, 3D alignment, and telemetry without live sensor variance.
 2. **Headless OpenGL / Qt Crashes**: Export `PYOPENGL_PLATFORM=egl` (and `QT_QPA_PLATFORM=offscreen` when no X11 display is attached). Note that `run_online.py` automatically detects EGL availability; if GUI exits mid-first-frame `torch.compile` warmup, `backend.stop()` waits up to `15.0 s` for clean CUDA teardown.
 3. **3D Reconstruction Preview Blank or Clipped**: Verify `mesh` is non-empty and in **meters** (meshes `> 2.0 m` trigger unit warning; `> 10.0 m` auto-scale mm→m in CNOS). In `preview3d.py`, clicking **Reset View** auto-fits camera distance to mesh bounding sphere.
 4. **Slow First Frame / Cold Start**: The first CNOSv2 segmentation (~5 s) and first Cutie tracking frame (~6 s) perform one-time Triton/TorchInductor compilation (cached on disk in `TORCHINDUCTOR_CACHE_DIR`). Pass `--no-compile` or `PP_TORCH_COMPILE=0` for instant cold start when debugging single frames.
@@ -481,18 +481,20 @@ git -C third_party/sam-3d-objects checkout f91db411c50efee93d8db7aeb323885650f6f
 
 ## Tests
 
-All **559 tests** pass after Phase 3 + full-repo Code Review:
+**626 unique tests** across three strictly non-overlapping partitions (**552 passed, 0 failed** without physical RealSense hardware; hardware-only D435 tests skip cleanly when disconnected):
 
 ```bash
-# 1. Core CPU unit & offline regression suite (420 passed, 74 GPU-gated skipped):
+# 1. Core CPU unit, offline & hardening regression suite (415 passed, 71 GPU-gated skipped; passes even with CUDA_VISIBLE_DEVICES=""):
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     --ignore=tests/test_gpu_smoke.py --ignore=tests/test_online_gpu.py \
-    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client tests/
+    --ignore=tests/test_hardware_realsense.py --ignore=tests/e2e_online_client \
+    --ignore=tests/test_determinism.py --ignore=tests/test_phase2_improvements.py \
+    --ignore=tests/test_phase3_improvements.py tests/
 
-# 2. Online client E2E suite, Tier 1–4 (94/94 passed):
+# 2. Online client E2E suite, Tier 1–4 (93 passed, 1 RealSense-hardware skipped):
 QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short tests/e2e_online_client/
 
-# 3. GPU, determinism, physical RealSense D435 hardware & Phase 2/3 suite (45/45 passed):
+# 3. GPU, determinism, RealSense D435 HW, Phase 2/3 & mycuda GPU suite (44 passed, 2 HW skipped):
 PP_GPU_TESTS=1 PYOPENGL_PLATFORM=egl QT_QPA_PLATFORM=offscreen python -m pytest -q --tb=short \
     tests/test_gpu_smoke.py tests/test_online_gpu.py tests/test_hardware_realsense.py \
     tests/test_determinism.py tests/test_phase2_improvements.py tests/test_phase3_improvements.py

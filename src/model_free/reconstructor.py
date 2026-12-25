@@ -536,9 +536,12 @@ def reconstruct_object_mesh(
             )
             if np.any(occ_f[0] > 0):
                 occ_single = occ_f[0]
-            # 若滤掉背景飞点后仍保持主轮廓，只剔除背景泄漏而保留物体内部完整区域
-            if not np.any(mask_single):
-                mask_single = masks_f[0] > 0
+            # 接入背景飞点与手部泄露剪枝后的有效前景掩码；仅在剪枝意外全空时回退原始掩码
+            pruned_single = masks_f[0] > 0
+            if np.any(pruned_single):
+                mask_single = pruned_single
+            else:
+                mask_single = msk_list[best_idx] > 0
 
         mesh, cam_single, recon_metrics = reconstruct_single_view(
             rgb_list[best_idx],

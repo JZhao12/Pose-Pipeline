@@ -474,10 +474,15 @@ def compute_reproj_mask_iou(
     occ_bool = (np.asarray(occ_masks) > 0) if occ_masks is not None else np.zeros_like(masks_bool)
 
     try:
+        import os
         import nvdiffrast.torch as dr
         import torch
 
-        if torch.cuda.is_available():
+        if (
+            torch.cuda.is_available()
+            and os.environ.get("PP_FORCE_CPU_REPROJ") != "1"
+            and (torch.cuda.is_initialized() or os.environ.get("PP_GPU_TESTS") == "1")
+        ):
             from .texture_baker import _GLCAM_IN_CVCAM, _get_glctx, _projection_matrix_from_intrinsics_ydown
 
             device = torch.device("cuda")
@@ -519,8 +524,9 @@ def compute_reproj_mask_iou(
     except Exception as exc:
         logger.debug("GPU silhouette IoU fallback to CPU: %s", exc)
 
-    # Lightweight CPU fallback via vertex projection + convex/dilated mask approximation
+    # Accurate CPU fallback via C++ OpenCV triangle rasterization (avoids sparse-vertex holes)
     verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
     fx, fy = float(K[0, 0]), float(K[1, 1])
     cx, cy = float(K[0, 2]), float(K[1, 2])
     ious_cpu: list[float] = []
@@ -532,12 +538,33 @@ def compute_reproj_mask_iou(
         if not np.any(valid):
             ious_cpu.append(0.0)
             continue
-        u = np.round(fx * pts_cam[valid, 0] / z[valid] + cx).astype(np.int64)
-        v = np.round(fy * pts_cam[valid, 1] / z[valid] + cy).astype(np.int64)
-        in_b = (u >= 0) & (u < W) & (v >= 0) & (v < H)
-        sil = np.zeros((H, W), dtype=np.uint8)
-        sil[v[in_b], u[in_b]] = 1
-        sil = cv2.dilate(sil, np.ones((5, 5), dtype=np.uint8), iterations=1) > 0
+        sil_u8 = np.zeros((H, W), dtype=np.uint8)
+        if len(faces) > 0:
+            z_safe = np.where(valid, z, 1.0)
+            u_all = np.round(fx * pts_cam[:, 0] / z_safe + cx).astype(np.int32)
+            v_all = np.round(fy * pts_cam[:, 1] / z_safe + cy).astype(np.int32)
+            valid_f = valid[faces[:, 0]] & valid[faces[:, 1]] & valid[faces[:, 2]]
+            if np.any(valid_f):
+                f_ok = faces[valid_f]
+                tri_u = u_all[f_ok]
+                tri_v = v_all[f_ok]
+                in_view = (
+                    (tri_u.max(axis=1) >= 0)
+                    & (tri_u.min(axis=1) < W)
+                    & (tri_v.max(axis=1) >= 0)
+                    & (tri_v.min(axis=1) < H)
+                )
+                if np.any(in_view):
+                    tris_2d = np.stack([tri_u[in_view], tri_v[in_view]], axis=-1)
+                    for tri in tris_2d:
+                        cv2.fillConvexPoly(sil_u8, tri, 1)
+            sil = sil_u8 > 0
+        else:
+            u = np.round(fx * pts_cam[valid, 0] / z[valid] + cx).astype(np.int64)
+            v = np.round(fy * pts_cam[valid, 1] / z[valid] + cy).astype(np.int64)
+            in_b = (u >= 0) & (u < W) & (v >= 0) & (v < H)
+            sil_u8[v[in_b], u[in_b]] = 1
+            sil = cv2.dilate(sil_u8, np.ones((5, 5), dtype=np.uint8), iterations=1) > 0
         eval_reg = ~occ_bool[i]
         gt = masks_bool[i] & eval_reg
         pr = sil & eval_reg

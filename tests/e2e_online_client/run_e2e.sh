@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-PYTEST_BIN="${PYTEST_BIN:-/home/work/miniforge3/envs/pipeline/bin/pytest}"
+DEFAULT_CONDA_PYTEST="${CONDA_PREFIX:+${CONDA_PREFIX}/bin/pytest}"
+PYTEST_BIN="${PYTEST_BIN:-${DEFAULT_CONDA_PYTEST:-$(command -v pytest || echo pytest)}}"
 
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}"
