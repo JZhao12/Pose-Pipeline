@@ -790,8 +790,8 @@ def _extract_foreground_frame(
     H, W = depth.shape
     if kps and des is not None and len(des) > 0:
         pts2d = np.array([kp.pt for kp in kps], dtype=np.float64)
-        u_full = x0_c + pts2d[:, 0] / scale_c
-        v_full = y0_c + pts2d[:, 1] / scale_c
+        u_full = x0_c + (pts2d[:, 0] + 0.5) / scale_c - 0.5
+        v_full = y0_c + (pts2d[:, 1] + 0.5) / scale_c - 0.5
         u_i = np.rint(u_full).astype(np.int64)
         v_i = np.rint(v_full).astype(np.int64)
         in_b = (u_i >= 0) & (u_i < W) & (v_i >= 0) & (v_i < H)
@@ -1219,6 +1219,7 @@ def _register_pair(
     rng: np.random.Generator,
     init_T: Optional[np.ndarray] = None,
     *,
+    init_inliers: int = 0,
     K_arr: Optional[np.ndarray] = None,
     use_loftr: bool = False,
     loftr_cache: Optional[dict[tuple[int, int], tuple[Optional[np.ndarray], int]]] = None,
@@ -1261,7 +1262,7 @@ def _register_pair(
             cerr_cent, cstd_cent = _pcd_color_error(src_pcd, tgt_pcd, T_cent_ref, o3d_mod)
             color_ok = (cstd_cent < 0.05) or (cerr_cent <= 0.11)
             if fit_cent_ref >= 0.65 and rmse_cent_ref <= 0.008 and color_ok:
-                return T_cent_ref, fit_cent_ref, rmse_cent_ref, 0
+                return T_cent_ref, fit_cent_ref, rmse_cent_ref, max(int(init_inliers), 16)
             candidates.append(("cent", T_cent_ref, fit_cent_ref, rmse_cent_ref))
 
     # 1) SIFT 3D-3D Kabsch RANSAC on masked crop (cached symmetrically per pair)
@@ -1842,7 +1843,12 @@ def _refine_poses_nvdiffrast(
             pts_homo = torch.cat([pts_cam, ones_v[None].expand(s1 - s0, -1, -1)], dim=-1)
             pos_clip = torch.einsum("ij,bvj->bvi", proj_gl, pts_homo).contiguous()
             rast_out, _ = dr.rasterize(glctx, pos_clip, faces_t, resolution=[H, W])
-            alpha_img = torch.flip((rast_out[..., -1] > 0).float(), dims=[1])
+            alpha_raw_f = (rast_out[..., -1:] > 0).float().contiguous()
+            try:
+                alpha_aa_f = dr.antialias(alpha_raw_f, rast_out, pos_clip, faces_t)
+                alpha_img = torch.flip(alpha_aa_f[..., 0], dims=[1])
+            except Exception:
+                alpha_img = torch.flip(alpha_raw_f[..., 0], dims=[1])
             z_map, _ = dr.interpolate(pts_cam[..., 2:3].contiguous(), rast_out, faces_t)
             z_img = torch.flip(z_map[..., 0], dims=[1])
             hit_img = torch.flip(rast_out[..., -1] > 0, dims=[1])
@@ -2470,22 +2476,9 @@ def estimate_onboarding_poses(
                     or adj_dt_f > max(0.08, 0.85 * max_ext_b)
                 )
                 T_final = _orthogonalize_se3(init_rel) if low_conf_adj else T_ab_fast
-                weak_info = np.diag([0.05, 0.05, 0.05, 5.0, 5.0, 5.0])
-                try:
-                    info = reg.get_information_matrix_from_point_clouds(
-                        feat_a["pcd"], feat_b["pcd"], 0.020, T_final
-                    )
-                    if not np.all(np.isfinite(info)) or np.trace(info) < 1.0:
-                        info = weak_info.copy()
-                    else:
-                        # Scale-adaptive Tikhonov damping preserves real rotational vs translational geometry
-                        rot_d = max(0.05, 0.05 * float(np.trace(info[:3, :3])) / 3.0)
-                        tr_d = max(1.0, 0.05 * float(np.trace(info[3:, 3:])) / 3.0)
-                        info = info + np.diag([rot_d, rot_d, rot_d, tr_d, tr_d, tr_d])
-                    if low_conf_adj:
-                        info = info * 0.1
-                except Exception:
-                    info = weak_info * (0.2 if low_conf_adj else 1.0)
+                info = _compute_pose_graph_info(
+                    reg, feat_a["pcd"], feat_b["pcd"], T_final, low_conf=low_conf_adj
+                )
                 return True, (a, T_final, info, fit_ab, rmse_ab)
             # Needs full _register_pair; check SIFT first so we only queue LoFTR if SIFT is weak
             T_s, n_s = _sift_ransac_3d_cached(
@@ -2553,21 +2546,9 @@ def estimate_onboarding_poses(
             )
             if low_conf_adj:
                 T_ab = _orthogonalize_se3(init_rel)
-            weak_info = np.diag([0.05, 0.05, 0.05, 5.0, 5.0, 5.0])
-            try:
-                info = reg.get_information_matrix_from_point_clouds(
-                    feat_a["pcd"], feat_b["pcd"], 0.020, T_ab
-                )
-                if not np.all(np.isfinite(info)) or np.trace(info) < 1.0:
-                    info = weak_info.copy()
-                else:
-                    rot_d = max(0.05, 0.05 * float(np.trace(info[:3, :3])) / 3.0)
-                    tr_d = max(1.0, 0.05 * float(np.trace(info[3:, 3:])) / 3.0)
-                    info = info + np.diag([rot_d, rot_d, rot_d, tr_d, tr_d, tr_d])
-                if low_conf_adj:
-                    info = info * 0.1
-            except Exception:
-                info = weak_info * (0.2 if low_conf_adj else 1.0)
+            info = _compute_pose_graph_info(
+                reg, feat_a["pcd"], feat_b["pcd"], T_ab, low_conf=low_conf_adj
+            )
             return a, T_ab, info, fit_ab, rmse_ab
 
         adj_final_futs: list[tuple[bool, Any]] = []
@@ -2627,13 +2608,13 @@ def estimate_onboarding_poses(
                 )
                 if T_s is not None and n_s >= 6:
                     need_loftr = bool(use_loftr and rot_d < 70.0 and n_s < 10)
-                    return "pending", (spec, T_s, need_loftr, float(np.clip(0.08 * max_ext_b, 0.008, 0.025)))
+                    return "pending", (spec, T_s, need_loftr, float(np.clip(0.08 * max_ext_b, 0.008, 0.025)), int(n_s))
                 if use_loftr and (is_wraparound or rot_d <= 85.0):
-                    return "pending", (spec, None, True, 0.016)
+                    return "pending", (spec, None, True, 0.016, 0)
                 if is_wraparound:
                     T_fp = _fpfh_ransac_3d(feat_a["pcd"], feat_b["pcd"], o3d, seed=idx_a * 2027 + idx_b * 29 + 5)
                     if T_fp is not None:
-                        return "pending", (spec, T_fp, False, 0.016)
+                        return "pending", (spec, T_fp, False, 0.016, 0)
                 return "skip", None
 
             # rot_d < 50.0: try fast init_rel ICP first
@@ -2647,7 +2628,7 @@ def estimate_onboarding_poses(
             cerr_lp, cstd_lp = _pcd_color_error(feat_a["pcd"], feat_b["pcd"], T_fast, o3d)
             color_ok_lp = (cstd_lp < 0.05) or (cerr_lp <= 0.11)
             if plausible_f and fit_f >= 0.65 and rmse_f <= 0.008 and color_ok_lp:
-                return "fast_ready", (spec, T_fast, fit_f, rmse_f, 0)
+                return "fast_ready", (spec, T_fast, fit_f, rmse_f, 16)
             T_s, n_s = _sift_ransac_3d_cached(
                 feat_a,
                 feat_b,
@@ -2659,7 +2640,7 @@ def estimate_onboarding_poses(
                 idx_b=idx_b,
             )
             need_loftr = bool(use_loftr and (T_s is None or n_s < 10))
-            return "pending", (spec, init_rel, need_loftr, float(np.clip(0.08 * max_ext_b, 0.008, 0.025)))
+            return "pending", (spec, init_rel, need_loftr, float(np.clip(0.08 * max_ext_b, 0.008, 0.025)), int(n_s) if T_s is not None else 0)
 
         loop_p1_futs = [executor.submit(_loop_phase1, sp) for sp in loop_specs]
         loop_p1_res = _collect_futures(loop_p1_futs, cancel_event=cancel_event)
@@ -2691,7 +2672,7 @@ def estimate_onboarding_poses(
                 idx_a, idx_b = selected[a], selected[b]
                 feat_a, feat_b = valid_frames[idx_a][1], valid_frames[idx_b][1]
             else:
-                spec, init_rel, _need_l, _thresh = payload
+                spec, init_rel, _need_l, _thresh, init_inl = payload
                 a, b, rot_d, is_wraparound = spec
                 idx_a, idx_b = selected[a], selected[b]
                 feat_a, feat_b = valid_frames[idx_a][1], valid_frames[idx_b][1]
@@ -2711,6 +2692,7 @@ def estimate_onboarding_poses(
                         )
                         if T_l is not None and n_l >= 6:
                             init_rel = T_l
+                            init_inl = max(int(init_inl), int(n_l))
                     if init_rel is None and is_wraparound:
                         T_fp = _fpfh_ransac_3d(feat_a["pcd"], feat_b["pcd"], o3d, seed=idx_a * 2027 + idx_b * 29 + 5)
                         if T_fp is not None:
@@ -2725,6 +2707,7 @@ def estimate_onboarding_poses(
                     o3d_mod=o3d,
                     rng=np.random.default_rng(idx_a * 2027 + idx_b * 29 + 3),
                     init_T=init_rel,
+                    init_inliers=int(init_inl),
                     K_arr=K_arr,
                     use_loftr=(use_loftr and rot_d < 70.0),
                     loftr_cache=loftr_cache,
@@ -2765,19 +2748,9 @@ def estimate_onboarding_poses(
                 and max_pair_fsv <= 0.14
                 and (rot_d < 45.0 or n_inl_ab >= 6 or min_pair_imr >= 0.80)
             ):
-                weak_loop_info = np.diag([0.05, 0.05, 0.05, 5.0, 5.0, 5.0])
-                try:
-                    info = reg.get_information_matrix_from_point_clouds(
-                        feat_a["pcd"], feat_b["pcd"], 0.020, T_ab
-                    )
-                    if not np.all(np.isfinite(info)) or np.trace(info) < 1.0:
-                        info = weak_loop_info.copy()
-                    else:
-                        rot_d_l = max(0.05, 0.05 * float(np.trace(info[:3, :3])) / 3.0)
-                        tr_d_l = max(1.0, 0.05 * float(np.trace(info[3:, 3:])) / 3.0)
-                        info = info + np.diag([rot_d_l, rot_d_l, rot_d_l, tr_d_l, tr_d_l, tr_d_l])
-                except Exception:
-                    info = weak_loop_info.copy()
+                info = _compute_pose_graph_info(
+                    reg, feat_a["pcd"], feat_b["pcd"], T_ab, low_conf=False
+                )
                 return a, b, T_ab, info, fit_ab, rmse_ab
             return None
 
@@ -2876,3 +2849,49 @@ def estimate_onboarding_poses(
         "elapsed_s": elapsed_s,
     }
     return keyframe_indices, final_poses, metrics
+
+
+def _compute_pose_graph_info(
+    reg_mod: Any,
+    pcd_a: Any,
+    pcd_b: Any,
+    T_edge: np.ndarray,
+    *,
+    low_conf: bool = False,
+) -> np.ndarray:
+    """构建 Open3D PoseGraph 6x6 信息矩阵，遵循 Open3D [tx, ty, tz, rx, ry, rz] 块序与极小相对正则下界。
+
+    避免 5% 迹对角阻尼破坏 Schur 补中的杠杆臂抵消导致小旋转特征值虚增 25x+ 误剪有效闭环边。
+    """
+    weak_info = np.diag([5.0, 5.0, 5.0, 0.05, 0.05, 0.05])
+    try:
+        info = reg_mod.get_information_matrix_from_point_clouds(
+            pcd_a, pcd_b, 0.020, T_edge
+        )
+        if not np.all(np.isfinite(info)) or float(np.trace(info)) < 1.0:
+            info = weak_info.copy()
+        else:
+            tr_d = max(1e-3, 1e-4 * float(np.trace(info[:3, :3])) / 3.0)
+            rot_d = max(1e-4, 1e-4 * float(np.trace(info[3:, 3:])) / 3.0)
+            info = 0.5 * (info + info.T) + np.diag([tr_d, tr_d, tr_d, rot_d, rot_d, rot_d])
+        if low_conf:
+            info = info * 0.1
+    except Exception:
+        info = weak_info * (0.2 if low_conf else 1.0)
+    return info
+
+
+# 将 'model_free.pose_estimator' 与 'src.model_free.pose_estimator' 延迟收敛为同一模块对象，
+# 绝不在父包未加载时预填带点子模块路径，防止 PEP 420 命名空间 'cannot import name model_free from src'。
+_PE_SELF_MOD = sys.modules.get(__name__)
+if _PE_SELF_MOD is not None:
+    _pe_other = (
+        "model_free.pose_estimator"
+        if __name__ == "src.model_free.pose_estimator"
+        else ("src.model_free.pose_estimator" if __name__ == "model_free.pose_estimator" else None)
+    )
+    _pe_existing = sys.modules.get(_pe_other) if _pe_other else None
+    if _pe_existing is not None and _pe_existing is not _PE_SELF_MOD:
+        _LOFTR_CACHE = getattr(_pe_existing, "_LOFTR_CACHE", _LOFTR_CACHE)
+        _LOFTR_LOCK = getattr(_pe_existing, "_LOFTR_LOCK", _LOFTR_LOCK)
+        sys.modules[__name__] = _pe_existing

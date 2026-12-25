@@ -48,6 +48,26 @@ class CNOS(pl.LightningModule):
         )
         logging.info(f"Init CNOS done!")
 
+    def _expected_descriptor_meta(self):
+        backbone_name = str(
+            getattr(self.descriptor_model, "model_name", type(self.descriptor_model).__name__)
+        )
+        expected_dim = None
+        inner_model = getattr(self.descriptor_model, "model", None)
+        if inner_model is not None:
+            for attr in ("embed_dim", "num_features"):
+                val = getattr(inner_model, attr, None)
+                if isinstance(val, int) and val > 0:
+                    expected_dim = val
+                    break
+        return {
+            "schema_version": 2,
+            "backbone": backbone_name,
+            "num_objects": int(len(self.ref_dataset)),
+            "rendering_type": str(getattr(self.onboarding_config, "rendering_type", "")),
+            "embed_dim": expected_dim,
+        }
+
     def set_reference_objects(self):
 
         logging.info("Initializing reference objects ...")
@@ -57,11 +77,59 @@ class CNOS(pl.LightningModule):
         descriptors_path = osp.join(self.ref_dataset.template_dir, "descriptors.pth")
         if self.onboarding_config.rendering_type == "pbr":
             descriptors_path = descriptors_path.replace(".pth", "_pbr.pth")
+        expected_meta = self._expected_descriptor_meta()
+        loaded_desc = None
         if (
             os.path.exists(descriptors_path)
             and not self.onboarding_config.reset_descriptors
         ):
-            self.ref_data["descriptors"] = torch.load(descriptors_path).to(self.device)
+            try:
+                payload = torch.load(
+                    descriptors_path, map_location=self.device, weights_only=True
+                )
+                if isinstance(payload, dict) and "descriptors" in payload and "meta" in payload:
+                    meta = payload.get("meta") or {}
+                    cand = payload["descriptors"]
+                    meta_ok = (
+                        meta.get("backbone") == expected_meta["backbone"]
+                        and meta.get("num_objects") == expected_meta["num_objects"]
+                        and meta.get("rendering_type") == expected_meta["rendering_type"]
+                        and (
+                            expected_meta["embed_dim"] is None
+                            or (torch.is_tensor(cand) and cand.shape[-1] == expected_meta["embed_dim"])
+                        )
+                    )
+                    if meta_ok and torch.is_tensor(cand):
+                        loaded_desc = cand.to(self.device)
+                    else:
+                        logging.warning(
+                            "descriptors.pth 元数据与当前骨干/模板不匹配（cached=%s vs expected=%s），将重新提取",
+                            meta,
+                            expected_meta,
+                        )
+                elif torch.is_tensor(payload):
+                    dim_ok = (
+                        expected_meta["embed_dim"] is None
+                        or payload.shape[-1] == expected_meta["embed_dim"]
+                    )
+                    obj_ok = payload.shape[0] == expected_meta["num_objects"]
+                    if dim_ok and obj_ok:
+                        logging.warning(
+                            "检测到旧版无元数据 descriptors.pth（shape=%s），建议核验骨干一致性；如无异常将暂用",
+                            tuple(payload.shape),
+                        )
+                        loaded_desc = payload.to(self.device)
+                    else:
+                        logging.warning(
+                            "旧版 descriptors.pth 维度/物体数不匹配（shape=%s vs expected=%s），将自动重算",
+                            tuple(payload.shape),
+                            expected_meta,
+                        )
+            except Exception as exc:
+                logging.warning(f"加载 descriptors.pth 失败，将重新计算：{exc}")
+
+        if loaded_desc is not None:
+            self.ref_data["descriptors"] = loaded_desc
         else:
             for idx in tqdm(
                 range(len(self.ref_dataset)),
@@ -76,8 +144,12 @@ class CNOS(pl.LightningModule):
             self.ref_data["descriptors"].stack()  # N_objects x descriptor_size
             self.ref_data["descriptors"] = self.ref_data["descriptors"].data
 
-            # save the precomputed features for future use
-            torch.save(self.ref_data["descriptors"], descriptors_path)
+            save_meta = dict(expected_meta)
+            save_meta["embed_dim"] = int(self.ref_data["descriptors"].shape[-1])
+            torch.save(
+                {"descriptors": self.ref_data["descriptors"].detach().cpu(), "meta": save_meta},
+                descriptors_path,
+            )
 
         end_time = time.time()
         logging.info(
@@ -150,8 +222,8 @@ class CNOS(pl.LightningModule):
 
     def test_step(self, batch, idx):
         if idx == 0:
-            self.set_reference_objects()
             self.move_to_device()
+            self.set_reference_objects()
         assert batch["image"].shape[0] == 1, "Batch size must be 1"
 
         image_np = (

@@ -138,9 +138,9 @@ class Sam2PromptSegmentor:
 
         try:
             try:
-                from vram_manager import get_shared_sam2_model
-            except ImportError:
                 from src.vram_manager import get_shared_sam2_model
+            except ImportError:
+                from vram_manager import get_shared_sam2_model
             model = get_shared_sam2_model(
                 model_cfg=config_name,
                 checkpoint_path=str(ckpt),

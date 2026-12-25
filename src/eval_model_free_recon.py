@@ -827,6 +827,64 @@ def make_slender_tube_proxy_sequence(
     }
 
 
+_ACTIVE_SHARED_PREDICTORS: tuple[Any, Any] = (None, None)
+
+
+def _offload_pose_predictors(scorer: Any, refiner: Any) -> None:
+    """在 3D 重建前卸载常驻 FoundationPose 预测器并清空运行时缓存，释放 24 GB 显存。"""
+    for pred in (scorer, refiner):
+        if pred is None:
+            continue
+        clear_fn = getattr(pred, "clear_runtime_caches", None)
+        if callable(clear_fn):
+            try:
+                clear_fn()
+            except Exception:
+                pass
+        model = getattr(pred, "model", None)
+        if model is not None and callable(getattr(model, "to", None)):
+            try:
+                model.to("cpu")
+            except Exception:
+                pass
+    try:
+        from src.model_free.pose_estimator import clear_loftr_cache
+
+        clear_loftr_cache()
+    except Exception:
+        pass
+    _cleanup_cuda()
+
+
+def _restore_pose_predictors(scorer: Any, refiner: Any, device: str = "cuda") -> None:
+    """在进入下游位姿评测前将 FoundationPose 预测器恢复至目标设备。"""
+    try:
+        import torch
+
+        target_dev = device if (not str(device).startswith("cuda") or torch.cuda.is_available()) else "cpu"
+    except Exception:
+        target_dev = "cpu"
+    for pred in (scorer, refiner):
+        if pred is None:
+            continue
+        model = getattr(pred, "model", None)
+        if model is not None and callable(getattr(model, "to", None)):
+            try:
+                model.to(target_dev).eval()
+            except Exception:
+                pass
+
+
+def _shutdown_sam3d_worker_safe() -> None:
+    """安全关闭常驻 SAM 3D 守护进程以释放其占用的独立 GPU 显存。"""
+    try:
+        from src.model_free.sam3d_reconstructor import shutdown_sam3d_worker
+
+        shutdown_sam3d_worker()
+    except Exception:
+        pass
+
+
 def _run_reconstruct(
     rgbs: Sequence[np.ndarray] | np.ndarray,
     depths: Sequence[np.ndarray] | np.ndarray,
@@ -840,9 +898,15 @@ def _run_reconstruct(
     save_dir: Optional[Path] = None,
     max_onboarding_frames: Optional[int] = None,
     bundlesdf_pose_method: str = "icp_sift",
+    scorer: Any = None,
+    refiner: Any = None,
 ):
     from src.model_free.reconstructor import reconstruct_object_mesh
     from src.model_free.types import OnboardingConfig
+
+    s_pred = scorer if scorer is not None else _ACTIVE_SHARED_PREDICTORS[0]
+    r_pred = refiner if refiner is not None else _ACTIVE_SHARED_PREDICTORS[1]
+    _offload_pose_predictors(s_pred, r_pred)
 
     n_in = len(rgbs)
     is_single = (n_in == 1)
@@ -878,11 +942,16 @@ def _run_reconstruct(
         refine_poses_render=effective_refine_poses,
     )
     t0 = time.perf_counter()
-    with _relaxed_determinism_for_recon():
-        res = reconstruct_object_mesh(rgbs, depths, masks, K, cam_in_obs=None, cfg=cfg)
-    elapsed_s = float(time.perf_counter() - t0)
-    _cleanup_cuda()
-    return res, elapsed_s
+    try:
+        with _relaxed_determinism_for_recon():
+            res = reconstruct_object_mesh(rgbs, depths, masks, K, cam_in_obs=None, cfg=cfg)
+        elapsed_s = float(time.perf_counter() - t0)
+        return res, elapsed_s
+    finally:
+        if is_single or effective_recon_method in ("sam3d", "sam3d_hybrid", "auto"):
+            _shutdown_sam3d_worker_safe()
+        _cleanup_cuda()
+        _restore_pose_predictors(s_pred, r_pred)
 
 
 def _precompute_cutie_masks(
@@ -1652,8 +1721,8 @@ def run_hand_cream_case_study(
         existing_audit = {"missing": True, "path": str(HAND_CREAM_ASSET_MESH)}
 
     one_click_cmd = (
-        "PYOPENGL_PLATFORM=egl /home/work/miniforge3/envs/pipeline/bin/python "
-        "src/eval_model_free_recon.py --hand_cream_seq <PATH_TO_ONBOARDING_DATA> "
+        'ONBOARDING_SEQ="/path/to/onboarding_seq" PYOPENGL_PLATFORM=egl python '
+        'src/eval_model_free_recon.py --hand_cream_seq "$ONBOARDING_SEQ" '
         "--methods bundlesdf,tsdf_nvdiffrast,2dgs --output_dir results/recon_benchmark"
     )
 
@@ -2157,7 +2226,9 @@ def _parse_methods(raw: str) -> list[str]:
 
 
 def _init_shared_pose_predictors(skip_pose_eval: bool):
+    global _ACTIVE_SHARED_PREDICTORS
     if skip_pose_eval:
+        _ACTIVE_SHARED_PREDICTORS = (None, None)
         return None, None, None
     _ensure_fp_path()
     from FoundationPose.estimater import PoseRefinePredictor, ScorePredictor, dr
@@ -2165,6 +2236,7 @@ def _init_shared_pose_predictors(skip_pose_eval: bool):
     scorer = ScorePredictor()
     refiner = PoseRefinePredictor()
     glctx = dr.RasterizeCudaContext()
+    _ACTIVE_SHARED_PREDICTORS = (scorer, refiner)
     return scorer, refiner, glctx
 
 
@@ -2228,65 +2300,69 @@ def main(argv: Optional[Sequence[str]] = None) -> dict[str, Any]:
         "hand_cream": None,
     }
 
-    if not args.skip_ycbv:
-        report_data["ycbv"] = run_ycbv_benchmark(
-            methods,
-            ycbv_objects=ycbv_objects,
-            include_single_view=bool(args.include_single_view),
-            skip_pose_eval=bool(args.skip_pose_eval),
-            output_dir=out_dir,
-            ycbv_onb_frames=args.ycbv_onb_frames,
-            ycbv_eval_frames=args.ycbv_eval_frames,
-            num_keyframes=args.num_keyframes,
-            n_step=args.n_step,
-            mesh_resolution=args.mesh_resolution,
-            seed=args.seed,
-            bundlesdf_pose_method=str(args.bundlesdf_pose_method),
-            scorer=scorer,
-            refiner=refiner,
-            glctx=glctx,
-        )
+    try:
+        if not args.skip_ycbv:
+            report_data["ycbv"] = run_ycbv_benchmark(
+                methods,
+                ycbv_objects=ycbv_objects,
+                include_single_view=bool(args.include_single_view),
+                skip_pose_eval=bool(args.skip_pose_eval),
+                output_dir=out_dir,
+                ycbv_onb_frames=args.ycbv_onb_frames,
+                ycbv_eval_frames=args.ycbv_eval_frames,
+                num_keyframes=args.num_keyframes,
+                n_step=args.n_step,
+                mesh_resolution=args.mesh_resolution,
+                seed=args.seed,
+                bundlesdf_pose_method=str(args.bundlesdf_pose_method),
+                scorer=scorer,
+                refiner=refiner,
+                glctx=glctx,
+            )
 
-    if not args.skip_realsense:
-        report_data["realsense"] = run_realsense_benchmark(
-            methods,
-            realsense_seqs=realsense_seqs,
-            include_single_view=bool(args.include_single_view),
-            skip_pose_eval=bool(args.skip_pose_eval),
-            output_dir=out_dir,
-            realsense_frames=args.realsense_frames,
-            num_keyframes=args.num_keyframes,
-            n_step=args.n_step,
-            mesh_resolution=args.mesh_resolution,
-            seed=args.seed,
-            bundlesdf_pose_method=str(args.bundlesdf_pose_method),
-            scorer=scorer,
-            refiner=refiner,
-            glctx=glctx,
-        )
+        if not args.skip_realsense:
+            report_data["realsense"] = run_realsense_benchmark(
+                methods,
+                realsense_seqs=realsense_seqs,
+                include_single_view=bool(args.include_single_view),
+                skip_pose_eval=bool(args.skip_pose_eval),
+                output_dir=out_dir,
+                realsense_frames=args.realsense_frames,
+                num_keyframes=args.num_keyframes,
+                n_step=args.n_step,
+                mesh_resolution=args.mesh_resolution,
+                seed=args.seed,
+                bundlesdf_pose_method=str(args.bundlesdf_pose_method),
+                scorer=scorer,
+                refiner=refiner,
+                glctx=glctx,
+            )
 
-    if not args.skip_hand_cream:
-        report_data["hand_cream"] = run_hand_cream_case_study(
-            methods,
-            hand_cream_seq=args.hand_cream_seq,
-            include_single_view=bool(args.include_single_view),
-            skip_pose_eval=bool(args.skip_pose_eval),
-            output_dir=out_dir,
-            realsense_frames=args.realsense_frames,
-            num_keyframes=args.num_keyframes,
-            n_step=args.n_step,
-            mesh_resolution=args.mesh_resolution,
-            seed=args.seed,
-            bundlesdf_pose_method=str(args.bundlesdf_pose_method),
-            scorer=scorer,
-            refiner=refiner,
-            glctx=glctx,
-        )
-        print(
-            "\n[hand_cream] One-click real-capture benchmark command:\n  "
-            + report_data["hand_cream"]["one_click_real_capture_command"],
-            flush=True,
-        )
+        if not args.skip_hand_cream:
+            report_data["hand_cream"] = run_hand_cream_case_study(
+                methods,
+                hand_cream_seq=args.hand_cream_seq,
+                include_single_view=bool(args.include_single_view),
+                skip_pose_eval=bool(args.skip_pose_eval),
+                output_dir=out_dir,
+                realsense_frames=args.realsense_frames,
+                num_keyframes=args.num_keyframes,
+                n_step=args.n_step,
+                mesh_resolution=args.mesh_resolution,
+                seed=args.seed,
+                bundlesdf_pose_method=str(args.bundlesdf_pose_method),
+                scorer=scorer,
+                refiner=refiner,
+                glctx=glctx,
+            )
+            print(
+                "\n[hand_cream] One-click real-capture benchmark command:\n  "
+                + report_data["hand_cream"]["one_click_real_capture_command"],
+                flush=True,
+            )
+    finally:
+        _shutdown_sam3d_worker_safe()
+        _ACTIVE_SHARED_PREDICTORS = (None, None)
 
     json_path = out_dir / "benchmark_results.json"
     with open(json_path, "w", encoding="utf-8") as f:

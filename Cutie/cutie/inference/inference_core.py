@@ -278,14 +278,14 @@ class InferenceCore:
                 if idx_mask:
                     pred_prob_no_bg[:, mask > 0] = 0
                 else:
-                    pred_prob_no_bg[:, mask.max(0) > 0.5] = 0
+                    pred_prob_no_bg[:, mask.max(0).values > 0.5] = 0
 
                 new_masks = []
                 for mask_id, tmp_id in enumerate(corresponding_tmp_ids):
                     if idx_mask:
                         this_mask = (mask == objects[mask_id]).type_as(pred_prob_no_bg)
                     else:
-                        this_mask = mask[tmp_id]
+                        this_mask = mask[mask_id]
                     if tmp_id > pred_prob_no_bg.shape[0]:
                         new_masks.append(this_mask.unsqueeze(0))
                     else:

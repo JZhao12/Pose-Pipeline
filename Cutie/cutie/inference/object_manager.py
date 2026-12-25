@@ -106,7 +106,7 @@ class ObjectManager:
 
     def get_tmp_to_obj_mapping(self) -> Dict[int, ObjectInfo]:
         # returns the mapping in a dict format for saving it with pickle
-        return {obj.id: tmp_id for obj, tmp_id in self.tmp_id_to_obj.items()}
+        return {obj.id: tmp_id for tmp_id, obj in self.tmp_id_to_obj.items()}
 
     def realize_dict(self, obj_dict, dim=1) -> torch.Tensor:
         # turns a dict indexed by obj id into a tensor, ordered by tmp IDs

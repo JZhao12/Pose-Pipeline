@@ -191,7 +191,11 @@ class FoundationPose:
       if hasattr(self.scorer, "clear_runtime_caches"):
         self.scorer.clear_runtime_caches()
     if self.glctx is not None:
-      self.glctx = dr.RasterizeCudaContext(s)
+      dev_obj = torch.device(s)
+      if dev_obj.type == "cuda":
+        self.glctx = dr.RasterizeCudaContext(s)
+      else:
+        self.glctx = None
 
 
 
@@ -318,7 +322,9 @@ class FoundationPose:
       top_k = min(len(poses), max(int(DEFAULT_FP_C2F_TOP_K), len(poses) // 4))
       poses_coarse, _ = self.refiner.predict(mesh=self.raster_mesh, mesh_tensors=self.mesh_tensors, rgb=rgb_t, depth=depth_t, K=K, ob_in_cams=poses, normal_map=normal_map, xyz_map=xyz_map, glctx=self.glctx, mesh_diameter=self.diameter, iteration=coarse_it, get_vis=False)
       scores_coarse, _ = self.scorer.predict(mesh=self.raster_mesh, rgb=rgb_t, depth=depth_t, K=K, ob_in_cams=poses_coarse, normal_map=normal_map, mesh_tensors=self.mesh_tensors, glctx=self.glctx, mesh_diameter=self.diameter, get_vis=False, xyz_map=xyz_map)
-      top_ids = torch.as_tensor(scores_coarse, device=self.device).argsort(descending=True)[:top_k]
+      scores_coarse_t = torch.as_tensor(scores_coarse, device=self.device, dtype=torch.float32)
+      scores_coarse_safe = torch.where(torch.isfinite(scores_coarse_t), scores_coarse_t, torch.full_like(scores_coarse_t, float('-inf')))
+      top_ids = scores_coarse_safe.argsort(descending=True)[:top_k]
       poses, vis = self.refiner.predict(mesh=self.raster_mesh, mesh_tensors=self.mesh_tensors, rgb=rgb_t, depth=depth_t, K=K, ob_in_cams=poses_coarse[top_ids], normal_map=normal_map, xyz_map=xyz_map, glctx=self.glctx, mesh_diameter=self.diameter, iteration=fine_it, get_vis=False)
       scores, vis = self.scorer.predict(mesh=self.raster_mesh, rgb=rgb_t, depth=depth_t, K=K, ob_in_cams=poses, normal_map=normal_map, mesh_tensors=self.mesh_tensors, glctx=self.glctx, mesh_diameter=self.diameter, get_vis=False, xyz_map=xyz_map)
     else:
@@ -330,8 +336,10 @@ class FoundationPose:
       if vis is not None:
         imageio.imwrite(f'{self.debug_dir}/vis_score.png', vis)
 
-    ids = torch.as_tensor(scores, device=self.device).argsort(descending=True)
-    scores = scores[ids]
+    scores_t = torch.as_tensor(scores, device=self.device, dtype=torch.float32)
+    scores_safe = torch.where(torch.isfinite(scores_t), scores_t, torch.full_like(scores_t, float('-inf')))
+    ids = scores_safe.argsort(descending=True)
+    scores = scores_t[ids]
     poses = poses[ids]
 
     best_pose = poses[0]@self.get_tf_to_centered_mesh()
