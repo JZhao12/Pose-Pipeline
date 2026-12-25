@@ -160,10 +160,16 @@ at::Tensor calculateBarycentricCoordinate3D(const at::Tensor &triangle, const at
   auto vector_A = triangle[1]-triangle[2];
   auto vector_B = triangle[1]-triangle[0];
   auto normal = vector_A.cross(vector_B);
-  auto areaABC = (normal * at::cross(triangle[1]-triangle[0], triangle[2]-triangle[0])).sum();
-  auto areaPBC = (normal * at::cross(triangle[1]-p, triangle[2]-p)).sum();
-  auto areaPCA = (normal * at::cross(triangle[2]-p, triangle[0]-p)).sum();
   at::Tensor ws = at::full({3}, 1.0f / 3.0f, triangle.options().dtype(torch::kFloat32));
+  float norm_len = normal.norm().item<float>();
+  if (!std::isfinite(norm_len) || norm_len < 1e-12f)
+  {
+    return ws;
+  }
+  auto unit_n = normal / norm_len;
+  auto areaABC = (unit_n * at::cross(triangle[1]-triangle[0], triangle[2]-triangle[0])).sum();
+  auto areaPBC = (unit_n * at::cross(triangle[1]-p, triangle[2]-p)).sum();
+  auto areaPCA = (unit_n * at::cross(triangle[2]-p, triangle[0]-p)).sum();
   float denom = areaABC.item<float>();
   if (!std::isfinite(denom) || std::fabs(denom) < 1e-12f)
   {
@@ -181,17 +187,28 @@ __device__ Eigen::Vector3f calculateBarycentricCoordinate3DKernel(const Eigen::M
   Eigen::Vector3f vector_A = triangle.row(1)-triangle.row(2);
   Eigen::Vector3f vector_B = triangle.row(1)-triangle.row(0);
   Eigen::Vector3f normal = vector_A.cross(vector_B);
-  float areaABC = (normal.array() * (triangle.row(1)-triangle.row(0)).cross(triangle.row(2)-triangle.row(0)).transpose().array()).sum();
+  float norm_sq = normal.squaredNorm();
+  float norm_len = sqrtf(norm_sq);
+  if (!isfinite(norm_len) || norm_len < 1e-12f)
+  {
+    return Eigen::Vector3f(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+  }
+  Eigen::Vector3f unit_n = normal / norm_len;
+  float areaABC = (unit_n.array() * (triangle.row(1)-triangle.row(0)).cross(triangle.row(2)-triangle.row(0)).transpose().array()).sum();
   if (!isfinite(areaABC) || fabsf(areaABC) < 1e-12f)
   {
     return Eigen::Vector3f(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
   }
-  float areaPBC = (normal.array() * (triangle.row(1).transpose()-p).cross(triangle.row(2).transpose()-p).array()).sum();
-  float areaPCA = (normal.array() * (triangle.row(2).transpose()-p).cross(triangle.row(0).transpose()-p).array()).sum();
+  float areaPBC = (unit_n.array() * (triangle.row(1).transpose()-p).cross(triangle.row(2).transpose()-p).array()).sum();
+  float areaPCA = (unit_n.array() * (triangle.row(2).transpose()-p).cross(triangle.row(0).transpose()-p).array()).sum();
   Eigen::Vector3f w;
   w[0] = areaPBC / areaABC;
   w[1] = areaPCA / areaABC;
   w[2] = 1.0f - w[0] - w[1];
+  if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2]))
+  {
+    return Eigen::Vector3f(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+  }
   return w;
 
 }

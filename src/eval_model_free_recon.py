@@ -43,7 +43,14 @@ FP_DIR = REPO_ROOT / "FoundationPose"
 HAND_CREAM_ASSET_DIR = REPO_ROOT / "assets" / "objects" / "hand_cream"
 HAND_CREAM_ASSET_MESH = HAND_CREAM_ASSET_DIR / "mesh" / "mesh.obj"
 HAND_CREAM_CACHE_DIR = REPO_ROOT / "cache" / "templates" / "hand_cream"
-PROTECTED_HAND_CREAM_DIRS = (HAND_CREAM_ASSET_DIR, HAND_CREAM_CACHE_DIR)
+TISSUE_ASSET_DIR = REPO_ROOT / "assets" / "objects" / "tissue"
+TISSUE_CACHE_DIR = REPO_ROOT / "cache" / "templates" / "tissue"
+PROTECTED_HAND_CREAM_DIRS = (
+    HAND_CREAM_ASSET_DIR,
+    HAND_CREAM_CACHE_DIR,
+    TISSUE_ASSET_DIR,
+    TISSUE_CACHE_DIR,
+)
 
 for _p in (str(REPO_ROOT), str(SRC_DIR)):
     if _p not in sys.path:
@@ -876,13 +883,24 @@ def _restore_pose_predictors(scorer: Any, refiner: Any, device: str = "cuda") ->
 
 
 def _shutdown_sam3d_worker_safe() -> None:
-    """安全关闭常驻 SAM 3D 守护进程以释放其占用的独立 GPU 显存。"""
-    try:
-        from src.model_free.sam3d_reconstructor import shutdown_sam3d_worker
+    """安全关闭常驻 SAM 3D 守护进程以释放其占用的独立 GPU 显存（遍历双导入别名）。"""
+    called = False
+    for mod_name in ("src.model_free.sam3d_reconstructor", "model_free.sam3d_reconstructor"):
+        mod = sys.modules.get(mod_name)
+        fn = getattr(mod, "shutdown_sam3d_worker", None) if mod is not None else None
+        if callable(fn):
+            try:
+                fn()
+                called = True
+            except Exception:
+                pass
+    if not called:
+        try:
+            from src.model_free.sam3d_reconstructor import shutdown_sam3d_worker
 
-        shutdown_sam3d_worker()
-    except Exception:
-        pass
+            shutdown_sam3d_worker()
+        except Exception:
+            pass
 
 
 def _run_reconstruct(
@@ -1338,6 +1356,8 @@ def run_ycbv_benchmark(
                         n_step=n_step,
                         mesh_resolution=mesh_resolution,
                         save_dir=save_mesh_dir,
+                        scorer=scorer,
+                        refiner=refiner,
                     )
                     anchor_gt_pose = splits["onb_gt_poses"][sv_anchor_idx]
                     T_init = recon_res.cam_in_obs[0] @ anchor_gt_pose
@@ -1357,6 +1377,8 @@ def run_ycbv_benchmark(
                         save_dir=save_mesh_dir,
                         max_onboarding_frames=len(splits["onb_rgbs"]),
                         bundlesdf_pose_method=bundlesdf_pose_method,
+                        scorer=scorer,
+                        refiner=refiner,
                     )
                     anchor_onb_idx = int(recon_res.keyframe_indices[0])
                     anchor_gt_pose = splits["onb_gt_poses"][anchor_onb_idx]
@@ -1550,6 +1572,8 @@ def run_realsense_benchmark(
                         n_step=n_step,
                         mesh_resolution=mesh_resolution,
                         save_dir=save_mesh_dir,
+                        scorer=scorer,
+                        refiner=refiner,
                     )
                     used_rgbs = seq_data["rgbs"][:1]
                     used_depths = seq_data["depths_m"][:1]
@@ -1567,6 +1591,8 @@ def run_realsense_benchmark(
                         save_dir=save_mesh_dir,
                         max_onboarding_frames=60,
                         bundlesdf_pose_method=bundlesdf_pose_method,
+                        scorer=scorer,
+                        refiner=refiner,
                     )
                     kf_idxs = recon_res.keyframe_indices
                     used_rgbs = seq_data["rgbs"][kf_idxs]
@@ -1817,6 +1843,8 @@ def run_hand_cream_case_study(
                     n_step=n_step,
                     mesh_resolution=mesh_resolution,
                     save_dir=save_mesh_dir,
+                    scorer=scorer,
+                    refiner=refiner,
                 )
                 used_idxs = [0]
             else:
@@ -1832,6 +1860,8 @@ def run_hand_cream_case_study(
                     save_dir=save_mesh_dir,
                     max_onboarding_frames=60,
                     bundlesdf_pose_method=bundlesdf_pose_method,
+                    scorer=scorer,
+                    refiner=refiner,
                 )
                 used_idxs = list(recon_res.keyframe_indices)
 
@@ -1886,13 +1916,17 @@ def run_hand_cream_case_study(
                 and "2dgs" not in eval_methods
                 and cnos_verification is None
             ):
-                cnos_verification = _verify_cnos_prepare_and_segment(
-                    recon_res.mesh,
-                    seq_data["rgbs"][0],
-                    seq_data["K"],
-                    cache_dir=output_dir / "hand_cream" / "cnos_cache",
-                    obj_name=f"hand_cream_{m_name}_eval",
-                )
+                _offload_pose_predictors(scorer, refiner)
+                try:
+                    cnos_verification = _verify_cnos_prepare_and_segment(
+                        recon_res.mesh,
+                        seq_data["rgbs"][0],
+                        seq_data["K"],
+                        cache_dir=output_dir / "hand_cream" / "cnos_cache",
+                        obj_name=f"hand_cream_{m_name}_eval",
+                    )
+                finally:
+                    _restore_pose_predictors(scorer, refiner)
 
             method_results[m_name] = {
                 "status": "ok",

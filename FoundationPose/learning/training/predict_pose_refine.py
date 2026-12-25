@@ -430,7 +430,11 @@ class PoseRefinePredictor:
     rgb_chw = rgb_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     xyz_chw = xyz_map_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     K_t = K if (torch.is_tensor(K) and K.device == device and K.dtype == torch.float32) else torch.as_tensor(K, device=device, dtype=torch.float32)
-    trans_normalizer = self._trans_normalizer
+    trans_normalizer = (
+      self._trans_normalizer.to(device=device)
+      if torch.is_tensor(self._trans_normalizer) and self._trans_normalizer.device != device
+      else self._trans_normalizer
+    )
 
     cur_poses = [
       (
@@ -541,7 +545,7 @@ class PoseRefinePredictor:
       return torch.zeros((0, 4, 4), dtype=torch.float32, device=device), None
 
     if mesh_tensors is None:
-      mesh_tensors = make_mesh_tensors(mesh_centered)
+      mesh_tensors = make_mesh_tensors(mesh_centered, device=device)
 
     if torch.is_tensor(rgb):
       rgb_tensor = rgb.to(device=device, dtype=torch.float32)
@@ -558,7 +562,11 @@ class PoseRefinePredictor:
     rgb_chw = rgb_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     xyz_chw = xyz_map_tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
     K_t = K if (torch.is_tensor(K) and K.device == device and K.dtype == torch.float32) else torch.as_tensor(K, device=device, dtype=torch.float32)
-    trans_normalizer = self._trans_normalizer
+    trans_normalizer = (
+      self._trans_normalizer.to(device=device)
+      if torch.is_tensor(self._trans_normalizer) and self._trans_normalizer.device != device
+      else self._trans_normalizer
+    )
 
     trans_delta = None
     rot_mat_delta = None

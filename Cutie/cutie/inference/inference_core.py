@@ -246,9 +246,14 @@ class InferenceCore:
         # whether to update the working memory
         is_mem_frame = ((self.curr_ti - self.last_mem_ti >= self.mem_every) or
                         (mask is not None)) and (not end)
-        # segment when there is no input mask or when the input mask is incomplete
-        need_segment = (mask is None) or (self.object_manager.num_obj > 0
-                                          and not self.object_manager.has_all(objects))
+        # segment when there is no input mask or when the input mask does not cover all tracked objects
+        if mask is None:
+            need_segment = True
+        elif self.object_manager.num_obj > 0:
+            given_objs = set(objects) if objects is not None else set()
+            need_segment = not set(self.object_manager.all_obj_ids).issubset(given_objs)
+        else:
+            need_segment = False
         update_sensory = ((self.curr_ti - self.last_mem_ti) in self.stagger_ti) and (not end)
 
         # encoding the image

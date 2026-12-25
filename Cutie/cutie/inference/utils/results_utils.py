@@ -140,97 +140,98 @@ def save_result(queue: Queue):
             queue.task_done()
             break
 
-        saver = args.saver
-        prob = args.prob
-        mask = args.mask
-        frame_name = args.frame_name
-        path_to_image = args.path_to_image
-        tmp_id_to_obj = args.tmp_id_to_obj
-        obj_to_tmp_id = args.obj_to_tmp_id
-        last_frame = args.last_frame
-        all_obj_ids = [k.id for k in obj_to_tmp_id]
+        try:
+            saver = args.saver
+            prob = args.prob
+            mask = args.mask
+            frame_name = args.frame_name
+            path_to_image = args.path_to_image
+            tmp_id_to_obj = args.tmp_id_to_obj
+            obj_to_tmp_id = args.obj_to_tmp_id
+            last_frame = args.last_frame
+            all_obj_ids = [k.id for k in obj_to_tmp_id]
 
-        # record output in the json file
-        if saver.json_style == 'burst':
-            if frame_name in saver.annotated_frames:
-                frame_index = saver.annotated_frames.index(frame_name)
-                input_segments = saver.input_segmentations[frame_index]
-                frame_segments = saver.segmentations[frame_index]
+            # record output in the json file
+            if saver.json_style == 'burst':
+                if frame_name in saver.annotated_frames:
+                    frame_index = saver.annotated_frames.index(frame_name)
+                    input_segments = saver.input_segmentations[frame_index]
+                    frame_segments = saver.segmentations[frame_index]
 
-                for id in all_obj_ids:
-                    if id in input_segments:
-                        # if this frame has been given as input, just copy
-                        frame_segments[id] = input_segments[id]
-                        continue
+                    for id in all_obj_ids:
+                        if id in input_segments:
+                            # if this frame has been given as input, just copy
+                            frame_segments[id] = input_segments[id]
+                            continue
 
-                    segment = {}
-                    segment_mask = (mask == id)
-                    if segment_mask.sum() > 0:
-                        coco_mask = mask_util.encode(np.asfortranarray(segment_mask.numpy()))
-                        segment['rle'] = coco_mask['counts'].decode('utf-8')
-                        frame_segments[id] = segment
+                        segment = {}
+                        segment_mask = (mask == id)
+                        if segment_mask.sum() > 0:
+                            coco_mask = mask_util.encode(np.asfortranarray(segment_mask.numpy()))
+                            segment['rle'] = coco_mask['counts'].decode('utf-8')
+                            frame_segments[id] = segment
 
-        # save the mask to disk
-        if saver.save_mask:
-            if saver.use_long_id:
-                out_mask = mask.numpy().astype(np.uint32)
-                rgb_mask = np.zeros((*out_mask.shape[-2:], 3), dtype=np.uint8)
-                for id in all_obj_ids:
-                    _, image = saver.id2rgb_converter.convert(id)
-                    obj_mask = (out_mask == id)
-                    rgb_mask[obj_mask] = image
-                out_img = Image.fromarray(rgb_mask)
-            else:
-                rgb_mask = None
-                out_mask = mask.numpy().astype(np.uint8)
-                out_img = Image.fromarray(out_mask)
-                if saver.palette is not None:
-                    out_img.putpalette(saver.palette)
+            # save the mask to disk
+            if saver.save_mask:
+                if saver.use_long_id:
+                    out_mask = mask.numpy().astype(np.uint32)
+                    rgb_mask = np.zeros((*out_mask.shape[-2:], 3), dtype=np.uint8)
+                    for id in all_obj_ids:
+                        _, image = saver.id2rgb_converter.convert(id)
+                        obj_mask = (out_mask == id)
+                        rgb_mask[obj_mask] = image
+                    out_img = Image.fromarray(rgb_mask)
+                else:
+                    rgb_mask = None
+                    out_mask = mask.numpy().astype(np.uint8)
+                    out_img = Image.fromarray(out_mask)
+                    if saver.palette is not None:
+                        out_img.putpalette(saver.palette)
 
-            this_out_path = path.join(saver.output_root, saver.video_name)
-            os.makedirs(this_out_path, exist_ok=True)
-            out_img.save(os.path.join(this_out_path, frame_name[:-4] + '.png'))
+                this_out_path = path.join(saver.output_root, saver.video_name)
+                os.makedirs(this_out_path, exist_ok=True)
+                out_img.save(os.path.join(this_out_path, frame_name[:-4] + '.png'))
 
-        # save scores for multi-scale testing
-        if saver.save_scores:
-            this_out_path = path.join(saver.score_output_root, saver.video_name)
-            os.makedirs(this_out_path, exist_ok=True)
+            # save scores for multi-scale testing
+            if saver.save_scores:
+                this_out_path = path.join(saver.score_output_root, saver.video_name)
+                os.makedirs(this_out_path, exist_ok=True)
 
-            prob = (prob.detach().numpy() * 255).astype(np.uint8)
+                prob = (prob.detach().numpy() * 255).astype(np.uint8)
 
-            if last_frame:
-                tmp_to_obj_mapping = {obj.id: tmp_id for obj, tmp_id in tmp_id_to_obj.items()}
-                hkl.dump(tmp_to_obj_mapping, path.join(this_out_path, f'backward.hkl'), mode='w')
+                if last_frame:
+                    tmp_to_obj_mapping = {obj.id: tmp_id for tmp_id, obj in tmp_id_to_obj.items()}
+                    hkl.dump(tmp_to_obj_mapping, path.join(this_out_path, f'backward.hkl'), mode='w')
 
-            hkl.dump(prob,
-                     path.join(this_out_path, f'{frame_name[:-4]}.hkl'),
-                     mode='w',
-                     compression='lzf')
+                hkl.dump(prob,
+                         path.join(this_out_path, f'{frame_name[:-4]}.hkl'),
+                         mode='w',
+                         compression='lzf')
 
-        if saver.visualize:
-            if path_to_image is not None:
-                image_np = np.array(Image.open(path_to_image))
-            else:
-                raise ValueError('Cannot visualize without path_to_image')
+            if saver.visualize:
+                if path_to_image is not None:
+                    image_np = np.array(Image.open(path_to_image))
+                else:
+                    raise ValueError('Cannot visualize without path_to_image')
 
-            if rgb_mask is None:
-                # we need to apply a palette
-                rgb_mask = np.zeros((*out_mask.shape, 3), dtype=np.uint8)
-                for id in all_obj_ids:
-                    image = saver.colors[id]
-                    obj_mask = (out_mask == id)
-                    rgb_mask[obj_mask] = image
+                if rgb_mask is None:
+                    # we need to apply a palette
+                    rgb_mask = np.zeros((*out_mask.shape, 3), dtype=np.uint8)
+                    for id in all_obj_ids:
+                        image = saver.colors[id]
+                        obj_mask = (out_mask == id)
+                        rgb_mask[obj_mask] = image
 
-            alpha = (out_mask == 0).astype(np.float32) * 0.5 + 0.5
-            alpha = alpha[:, :, None]
-            blend = (image_np * alpha + rgb_mask * (1 - alpha)).astype(np.uint8)
+                alpha = (out_mask == 0).astype(np.float32) * 0.5 + 0.5
+                alpha = alpha[:, :, None]
+                blend = (image_np * alpha + rgb_mask * (1 - alpha)).astype(np.uint8)
 
-            # find a place to save the visualization
-            this_vis_path = path.join(saver.visualize_output_root, saver.video_name)
-            os.makedirs(this_vis_path, exist_ok=True)
-            Image.fromarray(blend).save(path.join(this_vis_path, frame_name[:-4] + '.jpg'))
-
-        queue.task_done()
+                # find a place to save the visualization
+                this_vis_path = path.join(saver.visualize_output_root, saver.video_name)
+                os.makedirs(this_vis_path, exist_ok=True)
+                Image.fromarray(blend).save(path.join(this_vis_path, frame_name[:-4] + '.jpg'))
+        finally:
+            queue.task_done()
 
 
 def make_zip(dataset, run_dir, exp_id, mask_output_root):

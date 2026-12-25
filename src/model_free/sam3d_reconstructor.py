@@ -1062,8 +1062,17 @@ class _Sam3DPersistentWorker:
                     self._schedule_idle_shutdown_locked(idle_timeout_s)
 
 
-_SAM3D_PERSISTENT_WORKER = _Sam3DPersistentWorker()
-atexit.register(_SAM3D_PERSISTENT_WORKER.shutdown)
+_S3D_SIBLING_NAME = (
+    "model_free.sam3d_reconstructor"
+    if __name__ == "src.model_free.sam3d_reconstructor"
+    else ("src.model_free.sam3d_reconstructor" if __name__ == "model_free.sam3d_reconstructor" else None)
+)
+_S3D_SIBLING_MOD = sys.modules.get(_S3D_SIBLING_NAME) if _S3D_SIBLING_NAME else None
+if _S3D_SIBLING_MOD is not None and hasattr(_S3D_SIBLING_MOD, "_SAM3D_PERSISTENT_WORKER"):
+    _SAM3D_PERSISTENT_WORKER = _S3D_SIBLING_MOD._SAM3D_PERSISTENT_WORKER
+else:
+    _SAM3D_PERSISTENT_WORKER = _Sam3DPersistentWorker()
+    atexit.register(_SAM3D_PERSISTENT_WORKER.shutdown)
 
 
 def shutdown_sam3d_worker() -> None:
@@ -2071,8 +2080,8 @@ def _bake_sam3d_uv_texture(
                 gx = (2.0 * u_uv / max(float(W - 1), 1.0)) - 1.0
                 gy = (2.0 * v_uv / max(float(H - 1), 1.0)) - 1.0
                 grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)  # (1, tex_res, tex_res, 2)
-                gx_r = (2.0 * (u_uv + 0.5) / max(float(W), 1.0)) - 1.0
-                gy_r = (2.0 * (v_uv + 0.5) / max(float(H), 1.0)) - 1.0
+                gx_r = (2.0 * u_uv / max(float(W), 1.0)) - 1.0
+                gy_r = (2.0 * v_uv / max(float(H), 1.0)) - 1.0
                 grid_rast = torch.stack([gx_r, gy_r], dim=-1).unsqueeze(0)
 
                 rgb_chw = (
@@ -2708,3 +2717,10 @@ def reconstruct_single_view(
         occ_mask=occ_mask,
         cancel_event=cancel_event,
     )
+
+
+# 将 'model_free.sam3d_reconstructor' 与 'src.model_free.sam3d_reconstructor' 延迟收敛为同一模块对象，
+# 防止双路径导入实例化两个 _SAM3D_PERSISTENT_WORKER 导致 11+ GB 守护进程孤儿驻留。
+_S3D_SELF_MOD = sys.modules.get(__name__)
+if _S3D_SELF_MOD is not None and _S3D_SIBLING_MOD is not None and _S3D_SIBLING_MOD is not _S3D_SELF_MOD:
+    sys.modules[__name__] = _S3D_SIBLING_MOD

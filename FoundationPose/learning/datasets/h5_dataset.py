@@ -126,8 +126,8 @@ class PairH5Dataset(torch.utils.data.Dataset):
     '''Transform the batch before feeding to the network
     !NOTE the H_ori, W_ori could be different at test time from the training data, and needs to be set
     '''
-    batch.rgbAs = batch.rgbAs.cuda().float()*(1.0/255.0)
-    batch.rgbBs = batch.rgbBs.cuda().float()*(1.0/255.0)
+    batch.rgbAs = batch.rgbAs.float()*(1.0/255.0)
+    batch.rgbBs = batch.rgbBs.float()*(1.0/255.0)
 
     batch = self.transform_depth_to_xyzmap(batch, H_ori, W_ori, bound=bound)
     return batch
@@ -185,8 +185,8 @@ class TripletH5Dataset(PairH5Dataset):
 
 
   def transform_batch(self, batch:BatchPoseData, H_ori, W_ori, bound=1):
-    batch.rgbAs = batch.rgbAs.cuda().float()*(1.0/255.0)
-    batch.rgbBs = batch.rgbBs.cuda().float()*(1.0/255.0)
+    batch.rgbAs = batch.rgbAs.float()*(1.0/255.0)
+    batch.rgbBs = batch.rgbBs.float()*(1.0/255.0)
 
     batch = self.transform_depth_to_xyzmap(batch, H_ori, W_ori, bound=bound)
     return batch
@@ -225,8 +225,8 @@ class PoseRefinePairH5Dataset(PairH5Dataset):
     !NOTE the H_ori, W_ori could be different at test time from the training data, and needs to be set
     '''
     bs = len(batch.rgbAs)
-    batch.rgbAs = batch.rgbAs.cuda().float()/255.0
-    batch.rgbBs = batch.rgbBs.cuda().float()/255.0
+    batch.rgbAs = batch.rgbAs.float()/255.0
+    batch.rgbBs = batch.rgbBs.float()/255.0
 
     batch = self.transform_depth_to_xyzmap(batch, H_ori, W_ori, bound=bound)
     return batch

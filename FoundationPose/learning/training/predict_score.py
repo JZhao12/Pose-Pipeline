@@ -367,7 +367,7 @@ class ScorePredictor:
       normal_map = None
 
     if mesh_tensors is None:
-      mesh_tensors = make_mesh_tensors(mesh)
+      mesh_tensors = make_mesh_tensors(mesh, device=device)
 
     rgb_t = rgb.to(device=device, dtype=torch.float32) if torch.is_tensor(rgb) else torch.from_numpy(np.ascontiguousarray(rgb)).to(device=device, non_blocking=True).float()
     depth_t = depth.to(device=device, dtype=torch.float32) if torch.is_tensor(depth) else torch.from_numpy(np.ascontiguousarray(depth)).to(device=device, non_blocking=True).float()

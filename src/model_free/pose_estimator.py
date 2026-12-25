@@ -2859,11 +2859,13 @@ def _compute_pose_graph_info(
     *,
     low_conf: bool = False,
 ) -> np.ndarray:
-    """构建 Open3D PoseGraph 6x6 信息矩阵，遵循 Open3D [tx, ty, tz, rx, ry, rz] 块序与极小相对正则下界。
+    """构建 Open3D PoseGraph 6x6 信息矩阵，遵循 Open3D [rx, ry, rz, tx, ty, tz] 块序与极小相对正则下界。
 
-    避免 5% 迹对角阻尼破坏 Schur 补中的杠杆臂抵消导致小旋转特征值虚增 25x+ 误剪有效闭环边。
+    Open3D `get_information_matrix_from_point_clouds` 对点残差 `r = -[p]_x w + I t` 产出：
+    `diag[:3]` 为旋转力矩 `Σ(y²+z²), Σ(x²+z²), Σ(x²+y²)`，`diag[3:]` 为平移点数 `[N, N, N]`。
+    采用 `1e-4` 相对下界避免 5% 迹对角阻尼破坏 Schur 补杠杆臂抵消导致小旋转特征值虚增 25x+ 误剪有效闭环边。
     """
-    weak_info = np.diag([5.0, 5.0, 5.0, 0.05, 0.05, 0.05])
+    weak_info = np.diag([0.05, 0.05, 0.05, 5.0, 5.0, 5.0])
     try:
         info = reg_mod.get_information_matrix_from_point_clouds(
             pcd_a, pcd_b, 0.020, T_edge
@@ -2871,9 +2873,9 @@ def _compute_pose_graph_info(
         if not np.all(np.isfinite(info)) or float(np.trace(info)) < 1.0:
             info = weak_info.copy()
         else:
-            tr_d = max(1e-3, 1e-4 * float(np.trace(info[:3, :3])) / 3.0)
-            rot_d = max(1e-4, 1e-4 * float(np.trace(info[3:, 3:])) / 3.0)
-            info = 0.5 * (info + info.T) + np.diag([tr_d, tr_d, tr_d, rot_d, rot_d, rot_d])
+            rot_d = max(1e-4, 1e-4 * float(np.trace(info[:3, :3])) / 3.0)
+            tr_d = max(1e-3, 1e-4 * float(np.trace(info[3:, 3:])) / 3.0)
+            info = 0.5 * (info + info.T) + np.diag([rot_d, rot_d, rot_d, tr_d, tr_d, tr_d])
         if low_conf:
             info = info * 0.1
     except Exception:

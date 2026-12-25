@@ -377,7 +377,7 @@ class FoundationPose:
       logging.info("Please init pose by register first")
       raise RuntimeError("Please init pose by register first")
     if self.glctx is None:
-      self.glctx = dr.RasterizeCudaContext()
+      self.glctx = dr.RasterizeCudaContext(self.device)
     if extra is None:
       extra = {}
 

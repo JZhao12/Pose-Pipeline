@@ -61,7 +61,7 @@ class Trainer:
                                      foreach=True)
         self.loss_computer = LossComputer(cfg, stage_cfg)
         if self.use_amp:
-            self.scaler = torch.cuda.amp.GradScaler(init_scale=8192)
+            self.scaler = torch.amp.GradScaler('cuda', init_scale=8192)
         self.clip_grad_norm = stage_cfg['clip_grad_norm']
 
         # setting up learning rate scheduler
