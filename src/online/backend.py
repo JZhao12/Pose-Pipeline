@@ -3488,21 +3488,25 @@ class OnlinePoseBackend:
         if not np.any(m01):
             return None
 
-        if self._pool.tracker_2d is None:
-            if hasattr(self._pool, "ensure_tracker_2d"):
-                try:
-                    self._pool.ensure_tracker_2d(status_cb=self._emit_status)
-                except Exception as e:
-                    logging.warning(f"懒加载 Cutie 失败，实时 2D 掩码将暂不可用：{e}")
-                    self._worker_cutie_gen = live_gen
-                    self._worker_cutie_initialized = False
-                    self._worker_cutie_failed = True
-                    return None
-            else:
+        if hasattr(self._pool, "ensure_tracker_2d"):
+            try:
+                self._pool.ensure_tracker_2d(status_cb=self._emit_status)
+            except Exception as e:
+                logging.warning(f"懒加载/恢复 Cutie 失败，实时 2D 掩码将暂不可用：{e}")
                 self._worker_cutie_gen = live_gen
                 self._worker_cutie_initialized = False
                 self._worker_cutie_failed = True
                 return None
+        elif self._pool.tracker_2d is None:
+            self._worker_cutie_gen = live_gen
+            self._worker_cutie_initialized = False
+            self._worker_cutie_failed = True
+            return None
+        elif callable(getattr(self._pool.tracker_2d, "restore_to_gpu", None)):
+            try:
+                self._pool.tracker_2d.restore_to_gpu()
+            except Exception as e:
+                logging.warning(f"恢复 Cutie 至 GPU 失败：{e}")
 
         try:
             bbox_2d = self._pool.tracker_2d.initialize(
@@ -4939,7 +4943,15 @@ class OnlinePoseBackend:
                 self._live_cutie_gen += 1
 
             t0 = time.perf_counter()
-            recon = recon_fn(rgbs, depths, masks_255, K, **recon_kwargs)
+            try:
+                recon = recon_fn(rgbs, depths, masks_255, K, **recon_kwargs)
+            finally:
+                if not self._stop_evt.is_set() and self._state != OnlineState.STOPPED:
+                    restore_components_after_reconstruction(
+                        model_pool=self._pool,
+                        cnos_service=self._cnos,
+                        sam2_segmentor=self._sam2_segmentor,
+                    )
             recon_ms = (time.perf_counter() - t0) * 1000.0
             if self._recon_cancel_evt.is_set():
                 raise cancel_cls("用户取消了 3D 重建。")
@@ -5712,6 +5724,8 @@ class OnlinePoseBackend:
                 m_u8 = cap_masks.get(name)
                 if tr is None or m_u8 is None or not np.any(m_u8 > 0):
                     fails_map[name] = 3
+                    if tr is not None:
+                        tr.fail_count = max(int(getattr(tr, "fail_count", 0)), 3)
                     continue
                 if hasattr(tr, "kf"):
                     tr.kf.measurement_noise_scale = float(cfg.kf_scale)
@@ -5731,6 +5745,7 @@ class OnlinePoseBackend:
                 except Exception as exc_obj:
                     logging.warning(f"多物体注册 {name} 失败，将交由 Tier-3 自动重检：{exc_obj}")
                     fails_map[name] = 3
+                    tr.fail_count = max(int(getattr(tr, "fail_count", 0)), 3)
 
             if not reg_ok_names:
                 raise RuntimeError("所有目标首帧位姿注册均失败，请调整目标位置与深度后重试。")
@@ -5890,7 +5905,13 @@ class OnlinePoseBackend:
                     reg_bboxes.append(bb_i)
                     reg_masks.append(m_i)
                 else:
-                    fails_map[name] = int(getattr(tr, "fail_count", 3)) + 1
+                    prev_fc = max(
+                        int(getattr(tr, "fail_count", 0)),
+                        int(self._last_fail_counts.get(name, 0)),
+                    )
+                    new_fc = prev_fc + 1
+                    tr.fail_count = new_fc
+                    fails_map[name] = new_fc
 
             if reg_tracks:
                 batch_poses = track_objects_batch(

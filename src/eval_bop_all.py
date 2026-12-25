@@ -110,10 +110,14 @@ def _is_scene_complete(
         if seed is not None and "seed" in ev:
             if int(ev["seed"]) != int(seed):
                 return False
-        if obj_ids is not None and "obj_ids" in ev:
+        if "obj_ids" in ev:
             ev_oids = ev["obj_ids"]
-            if ev_oids is None or [int(x) for x in ev_oids] != [int(x) for x in obj_ids]:
-                return False
+            if obj_ids is None:
+                if ev_oids is not None:
+                    return False
+            else:
+                if ev_oids is None or [int(x) for x in ev_oids] != [int(x) for x in obj_ids]:
+                    return False
         objects = ev.get("objects", {})
         if isinstance(objects, dict) and objects:
             total_gt = sum(int(o.get("n_frames_gt", 0) or 0) for o in objects.values() if isinstance(o, dict))

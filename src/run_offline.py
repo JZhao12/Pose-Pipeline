@@ -40,9 +40,11 @@ import trimesh
 from VOT import Cutie
 from config import (
     DEFAULT_EST_REFINE_ITER,
+    DEFAULT_KF_SCALE,
     DEFAULT_MF_MAX_ONBOARDING_FRAMES,
     DEFAULT_MF_MESH_RESOLUTION,
     DEFAULT_MF_NOM_STEPS,
+    DEFAULT_MF_NUM_KEYFRAMES,
     DEFAULT_TRACK_REFINE_ITER,
 )
 from multi_tracker import ObjectTrack
@@ -346,7 +348,7 @@ def pose_track(
         save_reconstructed_mesh: bool = True,
         recon_method: str = "auto",
         pose_method: str = "auto",
-        onboarding_keyframes: int = 36,
+        onboarding_keyframes: int = DEFAULT_MF_NUM_KEYFRAMES,
         allow_single_view: bool = False,
 ):
     if mode not in ("model-based", "model-free"):
@@ -549,6 +551,15 @@ def pose_track(
             except (TypeError, ValueError):
                 pass
             onb_cfg = OnboardingConfig(**onb_cfg_kwargs)
+            # 重建前统一卸载共享 SAM 2.1 与 LoFTR 缓存，释放 RTX 3090 显存供 SAM 3D / 2DGS 运行
+            try:
+                try:
+                    from src.vram_manager import offload_components_for_reconstruction
+                except ImportError:
+                    from vram_manager import offload_components_for_reconstruction
+                offload_components_for_reconstruction()
+            except Exception as _vram_exc:
+                logging.debug(f"离线 model-free 重建前 VRAM 卸载跳过：{_vram_exc}")
             recon_res = mf_rec.reconstruct_object_mesh(
                 onb_rgbs,
                 onb_depths,
@@ -750,7 +761,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--est_refine_iter", type=int, default=DEFAULT_EST_REFINE_ITER, help="initial refine iterations")
     parser.add_argument("--track_refine_iter", type=int, default=DEFAULT_TRACK_REFINE_ITER, help="tracking refine iterations")
-    parser.add_argument("--kf_scale", type=float, default=0.05, help="kalman filter noise scale")
+    parser.add_argument("--kf_scale", type=float, default=DEFAULT_KF_SCALE, help="kalman filter noise scale")
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="random seed for deterministic registration and tracking")
     parser.add_argument(
@@ -835,7 +846,7 @@ if __name__ == "__main__":
         "--onboarding_keyframes", "--onboarding-keyframes",
         dest="onboarding_keyframes",
         type=int,
-        default=36,
+        default=DEFAULT_MF_NUM_KEYFRAMES,
         help="maximum number of keyframes selected for model-free reconstruction",
     )
     parser.add_argument(

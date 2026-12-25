@@ -130,6 +130,8 @@ def _cnos_import_context(cnos_dir: str = CNOS_DIR):
 
     existing_src = sys.modules.get("src")
     need_swap = False
+    had_prior_cnos_only_src = False
+    prior_cnos_modules: Dict[str, object] = {}
     if existing_src is not None:
         src_file = getattr(existing_src, "__file__", "") or ""
         src_paths = [os.path.abspath(p) for p in (getattr(existing_src, "__path__", []) or [])]
@@ -143,6 +145,11 @@ def _cnos_import_context(cnos_dir: str = CNOS_DIR):
             for k in list(sys.modules.keys()):
                 if k == "src" or k.startswith("src."):
                     saved_src_modules[k] = sys.modules.pop(k)
+        else:
+            had_prior_cnos_only_src = True
+            for k, v in list(sys.modules.items()):
+                if k == "src" or k.startswith("src."):
+                    prior_cnos_modules[k] = v
 
     # 剔除指向主仓库根的条目（含 "" 和 "."）与重复的 abs_cnos，防止 PEP 420 合并到主仓库 src/
     filtered_path = []
@@ -158,11 +165,13 @@ def _cnos_import_context(cnos_dir: str = CNOS_DIR):
     finally:
         sys.path = saved_path
         importlib.invalidate_caches()
+        for k in list(sys.modules.keys()):
+            if k == "src" or k.startswith("src."):
+                sys.modules.pop(k, None)
         if need_swap:
-            for k in list(sys.modules.keys()):
-                if k == "src" or k.startswith("src."):
-                    sys.modules.pop(k, None)
             sys.modules.update(saved_src_modules)
+        elif had_prior_cnos_only_src:
+            sys.modules.update(prior_cnos_modules)
 
 
 def _cuda_bf16_autocast(device):
@@ -1193,8 +1202,7 @@ class CNOSService:
         """确保物体模板已渲染且 DINOv3 参考特征已在显存就绪。"""
         obj_name = validate_object_name(obj_name)
         self.ensure_loaded(status_cb=status_cb)
-        if getattr(self, "_offloaded", False):
-            self.restore_to_gpu()
+        self.restore_to_gpu()
 
         def _load_from_disk():
             with _cnos_import_context(self.cnos_dir):
@@ -1257,8 +1265,7 @@ class CNOSService:
             mesh_obj = _coerce_trimesh(mesh)
 
         self.ensure_loaded(status_cb=status_cb)
-        if getattr(self, "_offloaded", False):
-            self.restore_to_gpu()
+        self.restore_to_gpu()
         mesh_meta = _in_memory_mesh_fingerprint(mesh_obj)
 
         def _load_in_memory():
@@ -1304,16 +1311,7 @@ class CNOSService:
         """纯内存实时分割当前帧 RGB 图像，返回最高分物体的 0/1 mask 与叠加图。"""
         if self._model is None:
             raise RuntimeError("CNOS 模型尚未加载，请先调用 prepare_object()")
-        need_gpu = bool(getattr(self, "_offloaded", False))
-        if not need_gpu and str(self._device).startswith("cuda"):
-            try:
-                seg_m = getattr(getattr(self._model.segmentor_model, "predictor", None), "model", None)
-                if seg_m is not None and next(seg_m.parameters()).device.type != "cuda":
-                    need_gpu = True
-            except StopIteration:
-                pass
-        if need_gpu:
-            self.restore_to_gpu(force=True)
+        self.restore_to_gpu()
         if obj_name not in self._ref_feats_cache:
             raise RuntimeError(f"物体 {obj_name} 尚未准备模板特征，请先点击 Initialise")
         if int(num_max_dets) < 1:
@@ -1358,9 +1356,10 @@ class CNOSService:
                     if len(valid_idx) > 0 and len(valid_idx) < len(detections):
                         detections.filter(valid_idx)
                 descriptors = self._model.descriptor_model.forward(rgb, detections)
+            ref_feats_dev = ref_feats.to(descriptors.device) if ref_feats.device != descriptors.device else ref_feats
             scores = self._metric(
                 descriptors.float()[:, None, :],
-                ref_feats.float()[None, :, :],
+                ref_feats_dev.float()[None, :, :],
             )
             k_tpl = min(DEFAULT_CNOS_TOP_K_AGG, int(ref_feats.shape[0]))
             topk_vals, topk_tpl_idx = torch.topk(scores, k=k_tpl, dim=-1)
@@ -1455,16 +1454,7 @@ class CNOSService:
         """
         if self._model is None:
             raise RuntimeError("CNOS 模型尚未加载，请先调用 prepare_object()")
-        need_gpu = bool(getattr(self, "_offloaded", False))
-        if not need_gpu and str(self._device).startswith("cuda"):
-            try:
-                seg_m = getattr(getattr(self._model.segmentor_model, "predictor", None), "model", None)
-                if seg_m is not None and next(seg_m.parameters()).device.type != "cuda":
-                    need_gpu = True
-            except StopIteration:
-                pass
-        if need_gpu:
-            self.restore_to_gpu(force=True)
+        self.restore_to_gpu()
         targets = [n for n in obj_names if n in self._ref_feats_cache]
         if not targets:
             raise RuntimeError(f"目标物体尚未准备模板特征：{obj_names}")
@@ -1534,9 +1524,10 @@ class CNOSService:
             topk_tpl_by_obj: Dict[str, torch.Tensor] = {}
             for ci, cname in enumerate(catalog):
                 _, ref_feats = self._ref_feats_cache[cname]
+                ref_feats_dev = ref_feats.to(descriptors.device) if ref_feats.device != descriptors.device else ref_feats
                 sc = self._metric(
                     descriptors.float()[:, None, :],
-                    ref_feats.float()[None, :, :],
+                    ref_feats_dev.float()[None, :, :],
                 )
                 k_tpl = min(DEFAULT_CNOS_TOP_K_AGG, int(ref_feats.shape[0]))
                 topk_vals, topk_tpl_idx = torch.topk(sc, k=k_tpl, dim=-1)

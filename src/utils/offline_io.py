@@ -81,18 +81,32 @@ class AsyncWriter:
 def offload_cutie_to_cpu(tracker_obj: Any) -> torch.device | None:
     """在 3D 重建期间将 Cutie 权重临时移至 CPU，零显存占用且免去二次加载。"""
     model = getattr(tracker_obj, "cutie", None)
+    dev: torch.device | None = None
     if isinstance(model, torch.nn.Module):
         try:
             dev = next(model.parameters()).device
         except StopIteration:
-            return None
-        if dev.type == "cuda":
-            if hasattr(tracker_obj, "cutie_processor"):
-                tracker_obj.cutie_processor = None
-            model.to("cpu")
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            return dev
+            dev = None
+    if dev is None:
+        raw_dev = getattr(tracker_obj, "_device", None)
+        if raw_dev is not None:
+            try:
+                dev = torch.device(raw_dev)
+            except (TypeError, ValueError):
+                dev = None
+    if dev is None or dev.type != "cuda":
+        return None
+    offload_fn = getattr(tracker_obj, "offload_to_cpu", None)
+    if callable(offload_fn):
+        offload_fn()
+        return dev
+    if isinstance(model, torch.nn.Module):
+        if hasattr(tracker_obj, "cutie_processor"):
+            tracker_obj.cutie_processor = None
+        model.to("cpu")
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return dev
     return None
 
 
@@ -100,9 +114,19 @@ def restore_cutie_device(tracker_obj: Any, device: torch.device | None) -> None:
     """将临时移至 CPU 的 Cutie 权重恢复至原设备并重置推理记忆。"""
     if device is None:
         return
+    restore_fn = getattr(tracker_obj, "restore_to_gpu", None)
+    if callable(restore_fn):
+        try:
+            restore_fn(device)
+        except TypeError:
+            restore_fn()
+        reset_fn = getattr(tracker_obj, "reset", None)
+        if callable(reset_fn):
+            reset_fn()
+        return
     model = getattr(tracker_obj, "cutie", None)
     if isinstance(model, torch.nn.Module):
-        model.to(device)
+        model.to(device).eval()
         reset_fn = getattr(tracker_obj, "reset", None)
         if callable(reset_fn):
             reset_fn()

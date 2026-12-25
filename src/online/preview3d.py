@@ -906,6 +906,20 @@ class OnboardingPreview3DWidget(QWidget):
                 zb, az, bz = zb[rem], az[rem], bz[rem]
                 cols = cols[rem]
 
+            # 高缩放下若剩余三角形总扫描行数过大，先按近似深度由近及远截取，避免 np.repeat 展开数百万行阻塞主线程
+            max_expanded_rows = 450_000
+            if int(np.sum(bh, dtype=np.int64)) > max_expanded_rows:
+                tri_z_mid = zb + bz * (fd(0.5) * bh.astype(fd)) + az * (fd(0.5) * bw.astype(fd))
+                tri_ord = np.argsort(tri_z_mid)
+                cum_bh = np.cumsum(bh[tri_ord], dtype=np.int64)
+                keep_t = max(1, int(np.searchsorted(cum_bh, max_expanded_rows, side="right")))
+                sel_t = tri_ord[:keep_t]
+                bx0, by0, bw, bh = bx0[sel_t], by0[sel_t], bw[sel_t], bh[sel_t]
+                a0, b0, a1, b1, a2, b2 = a0[sel_t], b0[sel_t], a1[sel_t], b1[sel_t], a2[sel_t], b2[sel_t]
+                w0b, w1b, w2b = w0b[sel_t], w1b[sel_t], w2b[sel_t]
+                zb, az, bz = zb[sel_t], az[sel_t], bz[sel_t]
+                cols = cols[sel_t]
+
             # 通用扫描线路径：按行解析求解每条扫描线的精确有效 X 区间 [lx0, lx1]，仅展开内部像素
             eps_a = fd(1e-9) if use_f32 else fd(1e-18)
             inv_a0 = np.where(np.abs(a0) > eps_a, fd(1.0) / np.where(np.abs(a0) > eps_a, a0, fd(1.0)), fd(0.0))

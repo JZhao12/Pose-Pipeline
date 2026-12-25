@@ -52,7 +52,11 @@ from utils.bop_utils import (
     sample_model_points, write_bop_csv,
 )
 from FoundationPose.estimater import ScorePredictor, PoseRefinePredictor, dr   # noqa: E402
-from config import DEFAULT_EST_REFINE_ITER, DEFAULT_TRACK_REFINE_ITER             # noqa: E402
+from config import (                                                           # noqa: E402
+    DEFAULT_EST_REFINE_ITER,
+    DEFAULT_KF_SCALE,
+    DEFAULT_TRACK_REFINE_ITER,
+)
 from multi_tracker import ObjectTrack, OBJECT_COLORS, track_objects_batch         # noqa: E402
 
 
@@ -157,9 +161,9 @@ def pose_track(
         obj_ids=None,
         max_frames: int = 0,
         mask_source: str = "cutie",
-        est_refine_iter: int = 10,
-        track_refine_iter: int = 3,
-        kf_scale: float = 0.05,
+        est_refine_iter: int = DEFAULT_EST_REFINE_ITER,
+        track_refine_iter: int = DEFAULT_TRACK_REFINE_ITER,
+        kf_scale: float = DEFAULT_KF_SCALE,
         show_vis: bool = True,
         split: str = "test",
         seed: int = 0,
@@ -715,7 +719,7 @@ if __name__ == "__main__":
                         help="2D mask 来源：cutie（首帧 GT 初始化后 Cutie 追踪），gt（逐帧真值），cnos（全序列零 GT，CNOS 首帧初始化与重检测）")
     parser.add_argument("--est_refine_iter", type=int, default=DEFAULT_EST_REFINE_ITER)
     parser.add_argument("--track_refine_iter", type=int, default=DEFAULT_TRACK_REFINE_ITER)
-    parser.add_argument("--kf_scale", type=float, default=0.05)
+    parser.add_argument("--kf_scale", type=float, default=DEFAULT_KF_SCALE)
     parser.add_argument("--no_vis", action="store_true", help="不弹出 cv2 窗口")
     parser.add_argument("--seed", type=int, default=0, help="固定随机种子以保证首帧配准和跟踪可复现")
     args = parser.parse_args()

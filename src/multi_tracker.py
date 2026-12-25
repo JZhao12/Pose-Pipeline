@@ -812,6 +812,8 @@ class ObjectTrack:
         self._bad_track_streak = 0
         self._steady_frame_count = 0
         self._last_render_metrics = None
+        self._last_render_sil_recall = None
+        self._last_render_rc_tuple = None
         self._flip_check_countdown = 5
         self._frames_since_register = 0
         self._flip_vote_axis = -1
@@ -963,9 +965,10 @@ class ObjectTrack:
                 ren_sil_t = ren_d_t > 1e-4
                 n_ren = int(ren_sil_t.sum().item())
                 if n_ren == 0:
-                    self._last_render_sil_recall = 0.0
                     ret_empty = (0.0, 0.0, float("inf"))
-                    self._last_render_rc_tuple = ret_empty
+                    if update_support:
+                        self._last_render_sil_recall = 0.0
+                        self._last_render_rc_tuple = ret_empty
                     return ret_empty
 
                 mask_t = torch.from_numpy(np.ascontiguousarray(mask_s)).to(device=dev, non_blocking=True)
@@ -975,7 +978,9 @@ class ObjectTrack:
                 union = n_fg + n_ren - inter
                 sil_iou = float(inter / union) if union > 0 else 0.0
                 sil_cov = float(inter / n_fg) if n_fg > 0 else 0.0
-                self._last_render_sil_recall = float(inter / n_ren) if n_ren > 0 else 0.0
+                sil_recall = float(inter / n_ren) if n_ren > 0 else 0.0
+                if update_support:
+                    self._last_render_sil_recall = sil_recall
 
                 if depth_t is not None and torch.is_tensor(depth_t) and depth_t.device == dev:
                     d_gpu = depth_t
@@ -1016,13 +1021,15 @@ class ObjectTrack:
                     if int(ok.sum().item()) >= 4:
                         render_derr = float(torch.median(torch.abs(r_sub[ok] - d_sub[ok])).item())
                         ret_rc = (sil_iou, sil_cov, render_derr)
-                        self._last_render_rc_tuple = ret_rc
+                        if update_support:
+                            self._last_render_rc_tuple = ret_rc
                         return ret_rc
 
                 ren_vals = ren_d_t[ren_sil_t]
                 render_derr = float(abs(float(torch.median(ren_vals).item()) - d_med)) if ren_vals.numel() > 0 else float("inf")
                 ret_rc = (sil_iou, sil_cov, render_derr)
-                self._last_render_rc_tuple = ret_rc
+                if update_support:
+                    self._last_render_rc_tuple = ret_rc
                 return ret_rc
         except torch.cuda.OutOfMemoryError:
             raise
@@ -1672,6 +1679,8 @@ class ObjectTrack:
                             self._steady_frame_count = 0
                             self._last_render_metrics = None
                             self._last_render_metrics_fresh = False
+                            self._last_render_sil_recall = None
+                            self._last_render_rc_tuple = None
                             self._flip_vote_axis = -1
                             self._flip_vote_count = 0
                             self._flip_check_countdown = 5
@@ -1697,6 +1706,8 @@ class ObjectTrack:
                         getattr(self, "_steady_frame_count", 0),
                         getattr(self, "_last_render_metrics", None),
                         getattr(self, "_last_render_metrics_fresh", False),
+                        getattr(self, "_last_render_sil_recall", None),
+                        getattr(self, "_last_render_rc_tuple", None),
                         getattr(self, "_flip_check_countdown", 5),
                         getattr(self, "_frames_since_register", 0),
                         getattr(self, "_flip_vote_axis", -1),
@@ -1826,6 +1837,8 @@ class ObjectTrack:
                         self._steady_frame_count,
                         self._last_render_metrics,
                         self._last_render_metrics_fresh,
+                        self._last_render_sil_recall,
+                        self._last_render_rc_tuple,
                         self._flip_check_countdown,
                         self._frames_since_register,
                         self._flip_vote_axis,

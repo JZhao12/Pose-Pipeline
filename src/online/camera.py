@@ -793,6 +793,11 @@ class OfflineReplaySource(FrameSource):
             raise FileNotFoundError(f"深度图读取失败：{self._depth_files[idx]}")
         if depth_raw.ndim != 2:
             raise ValueError(f"深度图应为单通道 2D 数组，实际 shape={depth_raw.shape}：{self._depth_files[idx]}")
+        if depth_raw.shape[:2] != rgb.shape[:2]:
+            raise ValueError(
+                f"RGB 与深度图分辨率不一致：rgb={rgb.shape[:2]}, depth={depth_raw.shape[:2]} "
+                f"({self._depth_files[idx]})"
+            )
         depth_m = depth_raw.astype(np.float32) * np.float32(self._depth_scale)
 
         self._cached_index = idx
